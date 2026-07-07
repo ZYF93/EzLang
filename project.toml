@@ -32,9 +32,3 @@ dir = "dist/macos-x86_64"
 arch = "wasm32"
 os = "emcc"
 dir = "dist/emcc-wasm32"
-
-[deps]
-std = "./packages/std"
-ez-web-ui = "./packages/ez-web-ui"
-ez-android-ui = "./packages/ez-android-ui"
-ez-ios-ui = "./packages/ez-ios-ui"

@@ -1,0 +1,12 @@
+// EzLang 自举驱动：兼容层，实际编译管线在 pipeline.ez
+
+from "./emitter.ez" import { EmitResult };
+from "./pipeline.ez" import { pipelineCompileFileToIrFile, pipelineCompileSourceToIrFile };
+
+export const compileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => {
+    return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath);
+};
+
+export const compileFileToIrFile = (inputPath: Str, outPath: Str): EmitResult => {
+    return pipelineCompileFileToIrFile(inputPath = inputPath, outPath = outPath);
+};

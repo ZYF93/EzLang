@@ -1,0 +1,20 @@
+// EzLang 自举前端：诊断结构
+
+from "./token.ez" import { SourceSpan };
+
+export const diagnosticError: I32 = 1;
+export const diagnosticWarning: I32 = 2;
+
+export struct Diagnostic {
+    severity: I32;
+    message: Str;
+    span: SourceSpan;
+};
+
+export const errorDiagnostic = (message: Str, span: SourceSpan): Diagnostic => {
+    return Diagnostic(severity = diagnosticError, message = message, span = span);
+};
+
+export const warningDiagnostic = (message: Str, span: SourceSpan): Diagnostic => {
+    return Diagnostic(severity = diagnosticWarning, message = message, span = span);
+};

@@ -531,6 +531,8 @@ WebAssembly 目标按当前 JS 运行环境检测 DOM、网络、加密、线程
 `std/process` 仅用于调用外部程序、等待进程和捕获标准流，不提供线程、线程池、互斥锁、条件变量等底层并发接口。语言级并发仍统一由 `flow`、`parallel`、`race`、`rp`、`wp` 负责。
 
 ```ez
+from "std/stream" import { Stream };
+
 struct Command {
     program: Str
     args:    Str[]
@@ -793,6 +795,8 @@ declare const cryptoHmacSha512: (key: Blob, data: Blob) => Blob?
 `std/compress` 提供 gzip、zlib 和 raw deflate 的二进制 `Blob` 编解码，也可通过 `std/stream.Stream { handle, kind }` 从源流当前游标读入并写入目标流。
 
 ```ez
+from "std/stream" import { Stream };
+
 declare const compressGzip:      (data: Blob) => Blob?
 declare const decompressGzip:    (data: Blob) => Blob?
 declare const compressZlib:      (data: Blob) => Blob?
@@ -883,6 +887,8 @@ struct HttpResponse {
 
     text: (this: #HttpResponse) => Str
 }
+
+type RouteHandler = (req: HttpRequest) => HttpResponse
 
 // 便捷函数
 declare const fetch:    (url: Str) => HttpResponse?

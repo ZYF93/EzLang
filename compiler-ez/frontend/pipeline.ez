@@ -1,0 +1,59 @@
+// EzLang 自举编译管线：源码/文件到 LLVM IR 文件
+
+from "./analyzer.ez" import { AnalyzeResult, analyzeTopLevel };
+from "./emitter.ez" import { EmitResult, emitProgramToFile, makeEmitResult };
+from "std/fmt" import { format };
+from "std/fs" import { readFile, writeFile };
+from "std/str" import { strFromBytes, strToBytes };
+
+export struct BuildEmitter {
+    artifactDir: Str;
+};
+
+export struct CompileHooks {
+    emitter: BuildEmitter;
+};
+
+export const makeBuildEmitter = (artifactDir: Str): BuildEmitter => {
+    return BuildEmitter(artifactDir = artifactDir);
+};
+
+export const makeCompileHooks = (emitter: BuildEmitter): CompileHooks => {
+    return CompileHooks(emitter = emitter);
+};
+
+export const defaultTransformerHook = (analysis: AnalyzeResult): AnalyzeResult => {
+    return analysis;
+};
+
+export const emitTextArtifact = (emitter: BuildEmitter, name: Str, content: Str): EmitResult => {
+    const artifactPath = format(template = "{}/{}", args = [emitter.artifactDir, name]);
+    const written = writeFile(path = artifactPath, content = strToBytes(s = content));
+    (!written) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    return makeEmitResult(ok = true, ir = "", errorCount = 0);
+};
+
+export const pipelineCompileSourceToIrFileWithHooks = (sourceText: Str, outPath: Str, hooks: CompileHooks): EmitResult => {
+    const analysis = analyzeTopLevel(source = sourceText);
+    const transformed = defaultTransformerHook(analysis = analysis);
+    return emitProgramToFile(analysis = transformed, outPath = outPath);
+};
+
+export const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => {
+    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = ".ez-artifacts"));
+    return pipelineCompileSourceToIrFileWithHooks(sourceText = sourceText, outPath = outPath, hooks = hooks);
+};
+
+export const pipelineCompileFileToIrFileWithHooks = (inputPath: Str, outPath: Str, hooks: CompileHooks): EmitResult => {
+    const sourceText = strFromBytes(data = readFile(path = inputPath));
+    (!sourceText.ok) ? {
+        return makeEmitResult(ok = false, ir = "", errorCount = 1);
+    };
+    const sourceValue = sourceText.value;
+    return pipelineCompileSourceToIrFileWithHooks(sourceText = sourceValue, outPath = outPath, hooks = hooks);
+};
+
+export const pipelineCompileFileToIrFile = (inputPath: Str, outPath: Str): EmitResult => {
+    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = ".ez-artifacts"));
+    return pipelineCompileFileToIrFileWithHooks(inputPath = inputPath, outPath = outPath, hooks = hooks);
+};

@@ -3,14 +3,20 @@
 import sys
 import os
 import re
+import time
 from pathlib import Path
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+ROOT = Path(__file__).resolve().parents[2]
+for site_packages in sorted((ROOT / 'compiler' / 'venv' / 'lib').glob('python*/site-packages'), reverse=True):
+    sys.path.insert(0, str(site_packages))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'compiler' / 'src'))
 
 from antlr4 import InputStream, CommonTokenStream
 from antlr4.error.ErrorListener import ErrorListener
 from parser.EzLangLexer import EzLangLexer
 from parser.EzLangParser import EzLangParser
+from cli import ez
 
 
 class ErrorCollector(ErrorListener):
@@ -34,6 +40,8 @@ class ErrorCollector(ErrorListener):
 
 def parse_source(source: str):
     """解析 EzLang 源码字符串"""
+    if sys.getrecursionlimit() < 20000:
+        sys.setrecursionlimit(20000)
     errors = ErrorCollector()
     lexer = EzLangLexer(InputStream(source))
     token_stream = CommonTokenStream(lexer)
@@ -52,7 +60,7 @@ def parse_file(filepath: str):
 
 def all_example_files():
     """获取所有示例文件路径"""
-    examples_dir = Path(__file__).parent.parent.parent / 'examples'
+    examples_dir = ROOT / 'examples'
     return sorted(examples_dir.glob('*.ez'))
 
 
@@ -75,6 +83,18 @@ class TestParser:
     def test_variable_identifier_can_start_with_dollar(self):
         """变量名允许以 $ 开头。"""
         tree, errors = parse_source('let $count: I32 = 1; const $next = (value: I32): I32 => { return value + $count; };')
+        assert len(errors) == 0, f'解析错误: {errors}'
+        assert tree is not None
+
+    def test_if_like_accepts_jump_statement_body(self):
+        """类 if 表达式允许 break/continue 这类跳转语句作为分支体。"""
+        tree, errors = parse_source('const main = (): I32 => { loop { (true) ? continue; (true) ? break; }; return 0; };')
+        assert len(errors) == 0, f'解析错误: {errors}'
+        assert tree is not None
+
+    def test_nested_ternary_inside_parentheses_not_function_literal(self):
+        """三元分支里的括号表达式不能被误判为函数字面量参数列表。"""
+        tree, errors = parse_source('const main = (): I32 => { return localFlag == 4 ? (wideFlag == 9 ? 0 : 2) : 1; };')
         assert len(errors) == 0, f'解析错误: {errors}'
         assert tree is not None
 
@@ -305,6 +325,20 @@ class TestParser:
         let ptr: *I8;
         ''')
         assert len(errors) == 0, f'解析错误: {errors}'
+
+    def test_bootstrap_diagnostics_merged_source_parses_without_top_level_backtracking_blowup(self):
+        """自举诊断入口的合并源码不应触发顶层声明/语句分支指数级回溯。"""
+        root = Path(__file__).parent.parent.parent
+        config = ez._load_run_config(str(root / 'compiler-ez' / 'fixtures' / 'diagnostics.ez'), None)
+        source_plan = ez.discover_sources(config)
+        source = ez._merge_source_plan(config, source_plan)
+
+        start = time.monotonic()
+        _, errors = parse_source(source)
+        elapsed = time.monotonic() - start
+
+        assert len(errors) == 0, f'解析错误: {errors[:3]}'
+        assert elapsed < 20
 
     def test_all_examples(self):
         """测试所有示例文件可解析"""

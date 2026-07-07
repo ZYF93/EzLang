@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -1728,7 +1729,7 @@ class SemanticAnalyzer(EzLangVisitor):
             method_type = self._method_type_for_struct(target_type, field_name)
             if method_type is not None:
                 return method_type
-            self.symbols.add_warning(
+            self.symbols.add_error(
                 f"行 {ctx.start.line}: 结构体 '{target_type.name}' 没有字段 '{field_name}'"
             )
             return None
@@ -2125,6 +2126,11 @@ class SemanticAnalyzer(EzLangVisitor):
                 return target_type.element_type
             if target_type and target_type.kind == TypeKind.WEAK_REF:
                 return target_type.referent_type
+            if target_type:
+                self.symbols.add_error(
+                    f"行 {ctx.start.line}: 只能对可选类型或弱引用使用 '?'，当前类型为 '{target_type}'。"
+                    "如果想写条件块，请使用 '(cond) ? { ... }'"
+                )
         return None
 
     def visitIndex(self, ctx: EzLangParser.IndexContext) -> Optional[Type]:
@@ -2246,6 +2252,42 @@ class SemanticAnalyzer(EzLangVisitor):
         if hasattr(ctx, 'getChildCount') and ctx.getChildCount() == 1:
             return self._is_block_expression(ctx.getChild(0))
         return False
+
+    def _block_expression_block(self, ctx):
+        """从被表达式包装的块表达式中取出 block 节点。"""
+        if isinstance(ctx, EzLangParser.BlockExprContext):
+            return ctx.block()
+        if hasattr(ctx, 'getChildCount') and ctx.getChildCount() == 1:
+            return self._block_expression_block(ctx.getChild(0))
+        return None
+
+    def _optional_unwrap_expression(self, ctx):
+        """识别被表达式规则单层层包裹的 `expr?` 节点。"""
+        if isinstance(ctx, EzLangParser.OptionalUnwrapContext):
+            return ctx
+        if hasattr(ctx, 'getChildCount') and ctx.getChildCount() == 1:
+            return self._optional_unwrap_expression(ctx.getChild(0))
+        return None
+
+    def _conditional_block_statement_pair(self, first, second):
+        """兼容 `cond ? { ... };` 被解析成 `cond?; { ... };` 的形状。"""
+        if first is None or second is None:
+            return None
+        first_expr = first.expressionStatement().expression() if first.expressionStatement() is not None else None
+        second_expr = second.expressionStatement().expression() if second.expressionStatement() is not None else None
+        unwrap_ctx = self._optional_unwrap_expression(first_expr)
+        block_ctx = self._block_expression_block(second_expr)
+        if unwrap_ctx is None or block_ctx is None:
+            return None
+        return unwrap_ctx.postfixExpression(), block_ctx
+
+    def _visit_conditional_block_statement(self, cond_ctx, block_ctx) -> Optional[Type]:
+        cond_type = cond_ctx.accept(self) if cond_ctx is not None else None
+        if cond_type and cond_type.name != "Bool":
+            self.symbols.add_warning(
+                f"行 {cond_ctx.start.line}: 条件表达式应为 Bool 类型，当前为 '{cond_type}'"
+            )
+        return block_ctx.accept(self) if block_ctx is not None else None
 
     def _visit_control_flow_body(self, ctx) -> Optional[Type]:
         literal = self._control_flow_dict_literal(ctx)
@@ -2857,10 +2899,20 @@ class SemanticAnalyzer(EzLangVisitor):
         """块 — 返回最后一个表达式的类型"""
         self.symbols.push_scope()
         last_type = None
-        for stmt in ctx.statement():
+        statements = list(ctx.statement())
+        index = 0
+        while index < len(statements):
+            stmt = statements[index]
+            if index + 1 < len(statements):
+                pair = self._conditional_block_statement_pair(stmt, statements[index + 1])
+                if pair is not None:
+                    last_type = self._visit_conditional_block_statement(pair[0], pair[1]) or last_type
+                    index += 2
+                    continue
             t = stmt.accept(self)
             if t is not None:
                 last_type = t
+            index += 1
         self.symbols.pop_scope()
         return last_type
 
@@ -3218,6 +3270,9 @@ def analyze(source: str, base_dir: Optional[os.PathLike | str] = None,
     from parser.EzLangLexer import EzLangLexer
     from parser.EzLangParser import EzLangParser as Parser
 
+    # ANTLR 解析较深表达式/嵌套块时会递归构造 PredictionContext。
+    if sys.getrecursionlimit() < 20000:
+        sys.setrecursionlimit(20000)
     lexer = EzLangLexer(InputStream(source))
     stream = CommonTokenStream(lexer)
     parser = Parser(stream)

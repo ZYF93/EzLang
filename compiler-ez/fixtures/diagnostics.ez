@@ -1,0 +1,391 @@
+from "../frontend/analyzer.ez" import { analyzeTopLevel };
+from "../frontend/diagnostic.ez" import { Diagnostic };
+from "std/collections" import { listLen };
+from "std/str" import { strEqual };
+
+const main = (): I32 => {
+    const result = analyzeTopLevel(source = "???; !!!;");
+    (result.errorCount != 2) ? { return 44; };
+    (listLen<Diagnostic>(this = #result.diagnostics) != 2) ? { return 49; };
+    (!strEqual(a = result.diagnostics[0].message, b = "invalid declaration")) ? { return 50; };
+    (!strEqual(a = result.diagnostics[1].message, b = "invalid declaration")) ? { return 96; };
+    (result.diagnostics[0].span.line != 1) ? { return 97; };
+    (result.diagnostics[0].span.column != 1) ? { return 98; };
+    (result.diagnostics[1].span.line != 1) ? { return 99; };
+    (result.diagnostics[1].span.column != 6) ? { return 100; };
+
+    const duplicateResult = analyzeTopLevel(source = "const duplicate = (): I32 => { return 1; }; const duplicate = (): I32 => { return 2; };");
+    (duplicateResult.errorCount != 1) ? { return 101; };
+    (listLen<Diagnostic>(this = #duplicateResult.diagnostics) != 1) ? { return 102; };
+    (!strEqual(a = duplicateResult.diagnostics[0].message, b = "duplicate symbol")) ? { return 103; };
+    (duplicateResult.diagnostics[0].span.line != 1) ? { return 104; };
+    (duplicateResult.diagnostics[0].span.column != 45) ? { return 105; };
+
+    const duplicateFieldResult = analyzeTopLevel(source = "struct DuplicateField { value: I32; value: I32; };");
+    (duplicateFieldResult.errorCount != 1) ? { return 106; };
+    (listLen<Diagnostic>(this = #duplicateFieldResult.diagnostics) != 1) ? { return 107; };
+    (!strEqual(a = duplicateFieldResult.diagnostics[0].message, b = "duplicate member")) ? { return 108; };
+    (duplicateFieldResult.diagnostics[0].span.line != 1) ? { return 109; };
+    (duplicateFieldResult.diagnostics[0].span.column != 1) ? { return 110; };
+
+    const duplicateParamResult = analyzeTopLevel(source = "const duplicateParam = (value: I32, value: I32): I32 => { return 0; };");
+    (duplicateParamResult.errorCount != 1) ? { return 111; };
+    (listLen<Diagnostic>(this = #duplicateParamResult.diagnostics) != 1) ? { return 112; };
+    (!strEqual(a = duplicateParamResult.diagnostics[0].message, b = "duplicate member")) ? { return 113; };
+    (duplicateParamResult.diagnostics[0].span.line != 1) ? { return 114; };
+    (duplicateParamResult.diagnostics[0].span.column != 1) ? { return 115; };
+
+    const undefinedIdentifierResult = analyzeTopLevel(source = "const usesMissing = (source: Str): Str => { return missing; };");
+    (undefinedIdentifierResult.errorCount != 1) ? { return 116; };
+    (listLen<Diagnostic>(this = #undefinedIdentifierResult.diagnostics) != 1) ? { return 117; };
+    (!strEqual(a = undefinedIdentifierResult.diagnostics[0].message, b = "undefined identifier")) ? { return 118; };
+    (undefinedIdentifierResult.diagnostics[0].span.line != 1) ? { return 119; };
+    (undefinedIdentifierResult.diagnostics[0].span.column != 1) ? { return 120; };
+
+    const localReturnResult = analyzeTopLevel(source = "const usesLocal = (): Str => { const local = \"ok\"; return local; };");
+    (localReturnResult.errorCount != 0) ? { return 121; };
+    (listLen<Diagnostic>(this = #localReturnResult.diagnostics) != 0) ? { return 122; };
+
+    const returnLocalTypeMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { const copied: Str = \"bad\"; return copied; };");
+    (returnLocalTypeMismatchResult.errorCount != 1) ? { return 247; };
+    (listLen<Diagnostic>(this = #returnLocalTypeMismatchResult.diagnostics) != 1) ? { return 248; };
+    (!strEqual(a = returnLocalTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 249; };
+    (returnLocalTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 250; };
+    (returnLocalTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 251; };
+
+    const returnParamTypeMismatchResult = analyzeTopLevel(source = "const bad = (copied: Str): I32 => { return copied; };");
+    (returnParamTypeMismatchResult.errorCount != 1) ? { return 252; };
+    (listLen<Diagnostic>(this = #returnParamTypeMismatchResult.diagnostics) != 1) ? { return 253; };
+    (!strEqual(a = returnParamTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 254; };
+    (returnParamTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 255; };
+    (returnParamTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 256; };
+
+    const returnParamFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { label: Str; }; const bad = (result: Result): I32 => { return result.label; };");
+    (returnParamFieldTypeMismatchResult.errorCount != 1) ? { return 257; };
+    (listLen<Diagnostic>(this = #returnParamFieldTypeMismatchResult.diagnostics) != 1) ? { return 258; };
+    (!strEqual(a = returnParamFieldTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 259; };
+    (returnParamFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 260; };
+    (returnParamFieldTypeMismatchResult.diagnostics[0].span.column != 32) ? { return 261; };
+
+    const returnLocalFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { label: Str; }; const bad = (): I32 => { const result = Result(label = \"bad\"); return result.label; };");
+    (returnLocalFieldTypeMismatchResult.errorCount != 1) ? { return 262; };
+    (listLen<Diagnostic>(this = #returnLocalFieldTypeMismatchResult.diagnostics) != 1) ? { return 263; };
+    (!strEqual(a = returnLocalFieldTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 264; };
+    (returnLocalFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 265; };
+    (returnLocalFieldTypeMismatchResult.diagnostics[0].span.column != 32) ? { return 266; };
+
+    const importedIdentifierResult = analyzeTopLevel(source = "from \"./token.ez\" import { tokenIdentifier }; const classify = (): I32 => { return tokenIdentifier; };");
+    (importedIdentifierResult.errorCount != 0) ? { return 123; };
+    (listLen<Diagnostic>(this = #importedIdentifierResult.diagnostics) != 0) ? { return 124; };
+
+    const undefinedTypeResult = analyzeTopLevel(source = "const usesMissingType = (value: MissingType): I32 => { return 0; };");
+    (undefinedTypeResult.errorCount != 1) ? { return 125; };
+    (listLen<Diagnostic>(this = #undefinedTypeResult.diagnostics) != 1) ? { return 126; };
+    (!strEqual(a = undefinedTypeResult.diagnostics[0].message, b = "undefined type")) ? { return 127; };
+    (undefinedTypeResult.diagnostics[0].span.line != 1) ? { return 128; };
+    (undefinedTypeResult.diagnostics[0].span.column != 1) ? { return 129; };
+
+    const localMissingTypeResult = analyzeTopLevel(source = "const bad = (): I32 => { const copied: MissingType = 1; return 0; };");
+    (localMissingTypeResult.errorCount != 1) ? { return 349; };
+    (listLen<Diagnostic>(this = #localMissingTypeResult.diagnostics) != 1) ? { return 350; };
+    (!strEqual(a = localMissingTypeResult.diagnostics[0].message, b = "undefined type")) ? { return 351; };
+    (localMissingTypeResult.diagnostics[0].span.line != 1) ? { return 352; };
+    (localMissingTypeResult.diagnostics[0].span.column != 1) ? { return 353; };
+
+    const localConstructMissingTypeResult = analyzeTopLevel(source = "struct Result { count: I32; }; const bad = (): I32 => { const copied: MissingType = Result(count = 1); return 0; };");
+    (localConstructMissingTypeResult.errorCount != 1) ? { return 354; };
+    (listLen<Diagnostic>(this = #localConstructMissingTypeResult.diagnostics) != 1) ? { return 355; };
+    (!strEqual(a = localConstructMissingTypeResult.diagnostics[0].message, b = "undefined type")) ? { return 356; };
+    (localConstructMissingTypeResult.diagnostics[0].span.line != 1) ? { return 357; };
+    (localConstructMissingTypeResult.diagnostics[0].span.column != 32) ? { return 358; };
+
+    const localMissingTypeAndMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { const missing: MissingType = 1; const copied: I32 = \"bad\"; return 0; };");
+    (localMissingTypeAndMismatchResult.errorCount != 2) ? { return 359; };
+    (listLen<Diagnostic>(this = #localMissingTypeAndMismatchResult.diagnostics) != 2) ? { return 360; };
+    const hasLocalMissingTypeDiagnostic = strEqual(a = localMissingTypeAndMismatchResult.diagnostics[0].message, b = "undefined type") || strEqual(a = localMissingTypeAndMismatchResult.diagnostics[1].message, b = "undefined type");
+    const hasLocalMismatchDiagnostic = strEqual(a = localMissingTypeAndMismatchResult.diagnostics[0].message, b = "local init type mismatch") || strEqual(a = localMissingTypeAndMismatchResult.diagnostics[1].message, b = "local init type mismatch");
+    (!hasLocalMissingTypeDiagnostic) ? { return 361; };
+    (!hasLocalMismatchDiagnostic) ? { return 362; };
+    (localMissingTypeAndMismatchResult.diagnostics[0].span.line != 1) ? { return 363; };
+    (localMissingTypeAndMismatchResult.diagnostics[0].span.column != 1) ? { return 364; };
+    (localMissingTypeAndMismatchResult.diagnostics[1].span.line != 1) ? { return 365; };
+    (localMissingTypeAndMismatchResult.diagnostics[1].span.column != 1) ? { return 366; };
+
+    const importedTypeResult = analyzeTopLevel(source = "from \"./symbols.ez\" import { Symbol }; const keep = (symbol: Symbol): Symbol => { return symbol; };");
+    (importedTypeResult.errorCount != 0) ? { return 130; };
+    (listLen<Diagnostic>(this = #importedTypeResult.diagnostics) != 0) ? { return 131; };
+
+    const missingFieldResult = analyzeTopLevel(source = "struct AnalyzeResult { errorCount: I32; }; const main = (result: AnalyzeResult): I32 => { return result.firstErrorMessage; };");
+    (missingFieldResult.errorCount != 1) ? { return 132; };
+    (listLen<Diagnostic>(this = #missingFieldResult.diagnostics) != 1) ? { return 133; };
+    (!strEqual(a = missingFieldResult.diagnostics[0].message, b = "unknown field")) ? { return 134; };
+    (missingFieldResult.diagnostics[0].span.line != 1) ? { return 135; };
+    (missingFieldResult.diagnostics[0].span.column != 44) ? { return 136; };
+
+    const missingLocalFieldResult = analyzeTopLevel(source = "struct ReadResult { token: I32; }; const read = (): I32 => { const result = ReadResult(token = 7); return result.missing; };");
+    (missingLocalFieldResult.errorCount != 1) ? { return 137; };
+    (listLen<Diagnostic>(this = #missingLocalFieldResult.diagnostics) != 1) ? { return 138; };
+    (!strEqual(a = missingLocalFieldResult.diagnostics[0].message, b = "unknown field")) ? { return 139; };
+    (missingLocalFieldResult.diagnostics[0].span.line != 1) ? { return 140; };
+    (missingLocalFieldResult.diagnostics[0].span.column != 36) ? { return 141; };
+
+    const nonMemberFieldResult = analyzeTopLevel(source = "const bad = (): I32 => { const copied: I32 = 1; return copied.v; };");
+    (nonMemberFieldResult.errorCount != 1) ? { return 142; };
+    (listLen<Diagnostic>(this = #nonMemberFieldResult.diagnostics) != 1) ? { return 143; };
+    (!strEqual(a = nonMemberFieldResult.diagnostics[0].message, b = "non-member field")) ? { return 144; };
+    (nonMemberFieldResult.diagnostics[0].span.line != 1) ? { return 145; };
+    (nonMemberFieldResult.diagnostics[0].span.column != 1) ? { return 146; };
+
+    const nonMemberParamFieldResult = analyzeTopLevel(source = "const bad = (copied: I32): I32 => { return copied.v; };");
+    (nonMemberParamFieldResult.errorCount != 1) ? { return 147; };
+    (listLen<Diagnostic>(this = #nonMemberParamFieldResult.diagnostics) != 1) ? { return 148; };
+    (!strEqual(a = nonMemberParamFieldResult.diagnostics[0].message, b = "non-member field")) ? { return 149; };
+    (nonMemberParamFieldResult.diagnostics[0].span.line != 1) ? { return 150; };
+    (nonMemberParamFieldResult.diagnostics[0].span.column != 1) ? { return 151; };
+
+    const unknownConstructFieldResult = analyzeTopLevel(source = "struct Result { ok: Bool; value: I32; }; const make = (): Result => { return Result(ok = true, missing = 7); };");
+    (unknownConstructFieldResult.errorCount != 1) ? { return 152; };
+    (listLen<Diagnostic>(this = #unknownConstructFieldResult.diagnostics) != 1) ? { return 153; };
+    (!strEqual(a = unknownConstructFieldResult.diagnostics[0].message, b = "unknown construct field")) ? { return 154; };
+    (unknownConstructFieldResult.diagnostics[0].span.line != 1) ? { return 155; };
+    (unknownConstructFieldResult.diagnostics[0].span.column != 42) ? { return 156; };
+
+    const returnTypeMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { return \"bad\"; };");
+    (returnTypeMismatchResult.errorCount != 1) ? { return 157; };
+    (listLen<Diagnostic>(this = #returnTypeMismatchResult.diagnostics) != 1) ? { return 158; };
+    (!strEqual(a = returnTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 159; };
+    (returnTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 160; };
+    (returnTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 161; };
+
+    const localInitTypeMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { const copied: I32 = \"bad\"; return 0; };");
+    (localInitTypeMismatchResult.errorCount != 1) ? { return 162; };
+    (listLen<Diagnostic>(this = #localInitTypeMismatchResult.diagnostics) != 1) ? { return 163; };
+    (!strEqual(a = localInitTypeMismatchResult.diagnostics[0].message, b = "local init type mismatch")) ? { return 164; };
+    (localInitTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 165; };
+    (localInitTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 166; };
+
+    const localInitIntegerToStringMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { const copied: Str = 1; return 0; };");
+    (localInitIntegerToStringMismatchResult.errorCount != 1) ? { return 177; };
+    (listLen<Diagnostic>(this = #localInitIntegerToStringMismatchResult.diagnostics) != 1) ? { return 178; };
+    (!strEqual(a = localInitIntegerToStringMismatchResult.diagnostics[0].message, b = "local init type mismatch")) ? { return 179; };
+    (localInitIntegerToStringMismatchResult.diagnostics[0].span.line != 1) ? { return 180; };
+    (localInitIntegerToStringMismatchResult.diagnostics[0].span.column != 1) ? { return 181; };
+
+    const localInitConstructTypeMismatchResult = analyzeTopLevel(source = "struct Result { ok: Bool; }; struct Other { ok: Bool; }; const bad = (): I32 => { const copied: Other = Result(ok = true); return 0; };");
+    (localInitConstructTypeMismatchResult.errorCount != 1) ? { return 267; };
+    (listLen<Diagnostic>(this = #localInitConstructTypeMismatchResult.diagnostics) != 1) ? { return 268; };
+    (!strEqual(a = localInitConstructTypeMismatchResult.diagnostics[0].message, b = "local init type mismatch")) ? { return 269; };
+    (localInitConstructTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 270; };
+    (localInitConstructTypeMismatchResult.diagnostics[0].span.column != 58) ? { return 271; };
+
+    const localInitConstructFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; const bad = (): I32 => { const copied: Result = Result(count = \"bad\"); return 0; };");
+    (localInitConstructFieldTypeMismatchResult.errorCount != 1) ? { return 292; };
+    (listLen<Diagnostic>(this = #localInitConstructFieldTypeMismatchResult.diagnostics) != 1) ? { return 293; };
+    (!strEqual(a = localInitConstructFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 294; };
+    (localInitConstructFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 295; };
+    (localInitConstructFieldTypeMismatchResult.diagnostics[0].span.column != 32) ? { return 296; };
+
+    const localInitConstructCallFieldTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; struct Result { count: I32; }; const bad = (): I32 => { const copied: Result = Result(count = make()); return 0; };");
+    (localInitConstructCallFieldTypeMismatchResult.errorCount != 1) ? { return 327; };
+    (listLen<Diagnostic>(this = #localInitConstructCallFieldTypeMismatchResult.diagnostics) != 1) ? { return 328; };
+    (!strEqual(a = localInitConstructCallFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 329; };
+    (localInitConstructCallFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 330; };
+    (localInitConstructCallFieldTypeMismatchResult.diagnostics[0].span.column != 75) ? { return 331; };
+
+    const callArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { return greet(count = \"bad\"); };");
+    (callArgTypeMismatchResult.errorCount != 1) ? { return 167; };
+    (listLen<Diagnostic>(this = #callArgTypeMismatchResult.diagnostics) != 1) ? { return 168; };
+    (!strEqual(a = callArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 169; };
+    (callArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 170; };
+    (callArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 171; };
+
+    const callFirstArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32, label: Str): I32 => { return 0; }; const bad = (): I32 => { return greet(count = \"bad\", label = \"ok\"); };");
+    (callFirstArgTypeMismatchResult.errorCount != 1) ? { return 192; };
+    (listLen<Diagnostic>(this = #callFirstArgTypeMismatchResult.diagnostics) != 1) ? { return 193; };
+    (!strEqual(a = callFirstArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 194; };
+    (callFirstArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 195; };
+    (callFirstArgTypeMismatchResult.diagnostics[0].span.column != 63) ? { return 196; };
+
+    const callLocalArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { const label: Str = \"bad\"; return greet(count = label); };");
+    (callLocalArgTypeMismatchResult.errorCount != 1) ? { return 197; };
+    (listLen<Diagnostic>(this = #callLocalArgTypeMismatchResult.diagnostics) != 1) ? { return 198; };
+    (!strEqual(a = callLocalArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 199; };
+    (callLocalArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 200; };
+    (callLocalArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 201; };
+
+    const callLocalBoolArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { const flag: Bool = true; return greet(count = flag); };");
+    (callLocalBoolArgTypeMismatchResult.errorCount != 1) ? { return 202; };
+    (listLen<Diagnostic>(this = #callLocalBoolArgTypeMismatchResult.diagnostics) != 1) ? { return 203; };
+    (!strEqual(a = callLocalBoolArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 204; };
+    (callLocalBoolArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 205; };
+    (callLocalBoolArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 206; };
+
+    const callReturnArgTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { return greet(count = make()); };");
+    (callReturnArgTypeMismatchResult.errorCount != 1) ? { return 287; };
+    (listLen<Diagnostic>(this = #callReturnArgTypeMismatchResult.diagnostics) != 1) ? { return 288; };
+    (!strEqual(a = callReturnArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 289; };
+    (callReturnArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 290; };
+    (callReturnArgTypeMismatchResult.diagnostics[0].span.column != 94) ? { return 291; };
+
+    const callConstructArgTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; struct Other { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { return greet(value = Other(count = 1)); };");
+    (callConstructArgTypeMismatchResult.errorCount != 1) ? { return 302; };
+    (listLen<Diagnostic>(this = #callConstructArgTypeMismatchResult.diagnostics) != 1) ? { return 303; };
+    (!strEqual(a = callConstructArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 304; };
+    (callConstructArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 305; };
+    (callConstructArgTypeMismatchResult.diagnostics[0].span.column != 115) ? { return 306; };
+
+    const callConstructFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { return greet(value = Result(count = \"bad\")); };");
+    (callConstructFieldTypeMismatchResult.errorCount != 1) ? { return 307; };
+    (listLen<Diagnostic>(this = #callConstructFieldTypeMismatchResult.diagnostics) != 1) ? { return 308; };
+    (!strEqual(a = callConstructFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 309; };
+    (callConstructFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 310; };
+    (callConstructFieldTypeMismatchResult.diagnostics[0].span.column != 85) ? { return 311; };
+
+    const callConstructCallFieldTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; struct Result { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { return greet(value = Result(count = make())); };");
+    (callConstructCallFieldTypeMismatchResult.errorCount != 1) ? { return 337; };
+    (listLen<Diagnostic>(this = #callConstructCallFieldTypeMismatchResult.diagnostics) != 1) ? { return 338; };
+    (!strEqual(a = callConstructCallFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 339; };
+    (callConstructCallFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 340; };
+    (callConstructCallFieldTypeMismatchResult.diagnostics[0].span.column != 128) ? { return 341; };
+
+    const statementCallArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { greet(count = \"bad\"); return 0; };");
+    (statementCallArgTypeMismatchResult.errorCount != 1) ? { return 212; };
+    (listLen<Diagnostic>(this = #statementCallArgTypeMismatchResult.diagnostics) != 1) ? { return 213; };
+    (!strEqual(a = statementCallArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 214; };
+    (statementCallArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 215; };
+    (statementCallArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 216; };
+
+    const nestedStatementCallArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { (1 == 1) ? { greet(count = \"bad\"); }; return 0; };");
+    (nestedStatementCallArgTypeMismatchResult.errorCount != 1) ? { return 217; };
+    (listLen<Diagnostic>(this = #nestedStatementCallArgTypeMismatchResult.diagnostics) != 1) ? { return 218; };
+    (!strEqual(a = nestedStatementCallArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 219; };
+    (nestedStatementCallArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 220; };
+    (nestedStatementCallArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 221; };
+
+    const statementCallLocalArgTypeMismatchResult = analyzeTopLevel(source = "const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { const label = \"bad\"; greet(count = label); return 0; };");
+    (statementCallLocalArgTypeMismatchResult.errorCount != 1) ? { return 222; };
+    (listLen<Diagnostic>(this = #statementCallLocalArgTypeMismatchResult.diagnostics) != 1) ? { return 223; };
+    (!strEqual(a = statementCallLocalArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 224; };
+    (statementCallLocalArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 225; };
+    (statementCallLocalArgTypeMismatchResult.diagnostics[0].span.column != 51) ? { return 226; };
+
+    const statementCallReturnArgTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; const greet = (count: I32): I32 => { return 0; }; const bad = (): I32 => { greet(count = make()); return 0; };");
+    (statementCallReturnArgTypeMismatchResult.errorCount != 1) ? { return 297; };
+    (listLen<Diagnostic>(this = #statementCallReturnArgTypeMismatchResult.diagnostics) != 1) ? { return 298; };
+    (!strEqual(a = statementCallReturnArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 299; };
+    (statementCallReturnArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 300; };
+    (statementCallReturnArgTypeMismatchResult.diagnostics[0].span.column != 94) ? { return 301; };
+
+    const statementCallConstructArgTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; struct Other { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { greet(value = Other(count = 1)); return 0; };");
+    (statementCallConstructArgTypeMismatchResult.errorCount != 1) ? { return 312; };
+    (listLen<Diagnostic>(this = #statementCallConstructArgTypeMismatchResult.diagnostics) != 1) ? { return 313; };
+    (!strEqual(a = statementCallConstructArgTypeMismatchResult.diagnostics[0].message, b = "call arg type mismatch")) ? { return 314; };
+    (statementCallConstructArgTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 315; };
+    (statementCallConstructArgTypeMismatchResult.diagnostics[0].span.column != 115) ? { return 316; };
+
+    const statementCallConstructFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { greet(value = Result(count = \"bad\")); return 0; };");
+    (statementCallConstructFieldTypeMismatchResult.errorCount != 1) ? { return 317; };
+    (listLen<Diagnostic>(this = #statementCallConstructFieldTypeMismatchResult.diagnostics) != 1) ? { return 318; };
+    (!strEqual(a = statementCallConstructFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 319; };
+    (statementCallConstructFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 320; };
+    (statementCallConstructFieldTypeMismatchResult.diagnostics[0].span.column != 85) ? { return 321; };
+
+    const statementCallConstructCallFieldTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; struct Result { count: I32; }; const greet = (value: Result): I32 => { return 0; }; const bad = (): I32 => { greet(value = Result(count = make())); return 0; };");
+    (statementCallConstructCallFieldTypeMismatchResult.errorCount != 1) ? { return 342; };
+    (listLen<Diagnostic>(this = #statementCallConstructCallFieldTypeMismatchResult.diagnostics) != 1) ? { return 345; };
+    (!strEqual(a = statementCallConstructCallFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 346; };
+    (statementCallConstructCallFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 347; };
+    (statementCallConstructCallFieldTypeMismatchResult.diagnostics[0].span.column != 128) ? { return 348; };
+
+    const returnCallTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"ok\"; }; const bad = (): I32 => { return make(); };");
+    (returnCallTypeMismatchResult.errorCount != 1) ? { return 227; };
+    (listLen<Diagnostic>(this = #returnCallTypeMismatchResult.diagnostics) != 1) ? { return 228; };
+    (!strEqual(a = returnCallTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 229; };
+    (returnCallTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 230; };
+    (returnCallTypeMismatchResult.diagnostics[0].span.column != 43) ? { return 231; };
+
+    const returnConstructTypeMismatchResult = analyzeTopLevel(source = "struct Result { ok: Bool; }; const bad = (): I32 => { return Result(ok = true); };");
+    (returnConstructTypeMismatchResult.errorCount != 1) ? { return 242; };
+    (listLen<Diagnostic>(this = #returnConstructTypeMismatchResult.diagnostics) != 1) ? { return 243; };
+    (!strEqual(a = returnConstructTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 244; };
+    (returnConstructTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 245; };
+    (returnConstructTypeMismatchResult.diagnostics[0].span.column != 30) ? { return 246; };
+
+    const localInitCallTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"ok\"; }; const bad = (): I32 => { const copied: I32 = make(); return 0; };");
+    (localInitCallTypeMismatchResult.errorCount != 1) ? { return 232; };
+    (listLen<Diagnostic>(this = #localInitCallTypeMismatchResult.diagnostics) != 1) ? { return 233; };
+    (!strEqual(a = localInitCallTypeMismatchResult.diagnostics[0].message, b = "local init type mismatch")) ? { return 234; };
+    (localInitCallTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 235; };
+    (localInitCallTypeMismatchResult.diagnostics[0].span.column != 43) ? { return 236; };
+
+    const constructFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; const make = (): Result => { return Result(count = \"bad\"); };");
+    (constructFieldTypeMismatchResult.errorCount != 1) ? { return 172; };
+    (listLen<Diagnostic>(this = #constructFieldTypeMismatchResult.diagnostics) != 1) ? { return 173; };
+    (!strEqual(a = constructFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 174; };
+    (constructFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 175; };
+    (constructFieldTypeMismatchResult.diagnostics[0].span.column != 32) ? { return 176; };
+
+    const constructSecondFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; label: Str; }; const make = (): Result => { return Result(count = 1, label = 7); };");
+    (constructSecondFieldTypeMismatchResult.errorCount != 1) ? { return 207; };
+    (listLen<Diagnostic>(this = #constructSecondFieldTypeMismatchResult.diagnostics) != 1) ? { return 208; };
+    (!strEqual(a = constructSecondFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 209; };
+    (constructSecondFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 210; };
+    (constructSecondFieldTypeMismatchResult.diagnostics[0].span.column != 44) ? { return 211; };
+
+    const constructCallFieldTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; struct Result { count: I32; }; const bad = (): Result => { return Result(count = make()); };");
+    (constructCallFieldTypeMismatchResult.errorCount != 1) ? { return 322; };
+    (listLen<Diagnostic>(this = #constructCallFieldTypeMismatchResult.diagnostics) != 1) ? { return 323; };
+    (!strEqual(a = constructCallFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 324; };
+    (constructCallFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 325; };
+    (constructCallFieldTypeMismatchResult.diagnostics[0].span.column != 75) ? { return 326; };
+
+    const assignTypeMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { let copied: Str = \"ok\"; copied = 1; return 0; };");
+    (assignTypeMismatchResult.errorCount != 1) ? { return 182; };
+    (listLen<Diagnostic>(this = #assignTypeMismatchResult.diagnostics) != 1) ? { return 183; };
+    (!strEqual(a = assignTypeMismatchResult.diagnostics[0].message, b = "assign type mismatch")) ? { return 184; };
+    (assignTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 185; };
+    (assignTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 186; };
+
+    const assignCallTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"ok\"; }; const bad = (): I32 => { let copied: I32 = 0; copied = make(); return 0; };");
+    (assignCallTypeMismatchResult.errorCount != 1) ? { return 237; };
+    (listLen<Diagnostic>(this = #assignCallTypeMismatchResult.diagnostics) != 1) ? { return 238; };
+    (!strEqual(a = assignCallTypeMismatchResult.diagnostics[0].message, b = "assign type mismatch")) ? { return 239; };
+    (assignCallTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 240; };
+    (assignCallTypeMismatchResult.diagnostics[0].span.column != 43) ? { return 241; };
+
+    const assignConstructTypeMismatchResult = analyzeTopLevel(source = "struct Result { ok: Bool; }; struct Other { ok: Bool; }; const bad = (): I32 => { let copied: Other = Other(ok = true); copied = Result(ok = true); return 0; };");
+    (assignConstructTypeMismatchResult.errorCount != 1) ? { return 272; };
+    (listLen<Diagnostic>(this = #assignConstructTypeMismatchResult.diagnostics) != 1) ? { return 273; };
+    (!strEqual(a = assignConstructTypeMismatchResult.diagnostics[0].message, b = "assign type mismatch")) ? { return 274; };
+    (assignConstructTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 275; };
+    (assignConstructTypeMismatchResult.diagnostics[0].span.column != 58) ? { return 276; };
+
+    const assignConstructFieldTypeMismatchResult = analyzeTopLevel(source = "struct Result { count: I32; }; const bad = (): I32 => { let copied: Result = Result(count = 1); copied = Result(count = \"bad\"); return 0; };");
+    (assignConstructFieldTypeMismatchResult.errorCount != 1) ? { return 277; };
+    (listLen<Diagnostic>(this = #assignConstructFieldTypeMismatchResult.diagnostics) != 1) ? { return 278; };
+    (!strEqual(a = assignConstructFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 279; };
+    (assignConstructFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 280; };
+    (assignConstructFieldTypeMismatchResult.diagnostics[0].span.column != 32) ? { return 281; };
+
+    const assignConstructCallFieldTypeMismatchResult = analyzeTopLevel(source = "const make = (): Str => { return \"bad\"; }; struct Result { count: I32; }; const bad = (): I32 => { let copied: Result = Result(count = 1); copied = Result(count = make()); return 0; };");
+    (assignConstructCallFieldTypeMismatchResult.errorCount != 1) ? { return 332; };
+    (listLen<Diagnostic>(this = #assignConstructCallFieldTypeMismatchResult.diagnostics) != 1) ? { return 333; };
+    (!strEqual(a = assignConstructCallFieldTypeMismatchResult.diagnostics[0].message, b = "construct field type mismatch")) ? { return 334; };
+    (assignConstructCallFieldTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 335; };
+    (assignConstructCallFieldTypeMismatchResult.diagnostics[0].span.column != 75) ? { return 336; };
+
+    const branchTypeMismatchResult = analyzeTopLevel(source = "const bad = (): I32 => { (1 == 1) ? { return true; }; return 0; };");
+    (branchTypeMismatchResult.errorCount != 1) ? { return 187; };
+    (listLen<Diagnostic>(this = #branchTypeMismatchResult.diagnostics) != 1) ? { return 188; };
+    (!strEqual(a = branchTypeMismatchResult.diagnostics[0].message, b = "branch type mismatch")) ? { return 189; };
+    (branchTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 190; };
+    (branchTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 191; };
+
+    const branchReturnTypeMismatchResult = analyzeTopLevel(source = "const bad = (): Bool => { (1 == 1) ? { return 1; }; return 0; };");
+    (branchReturnTypeMismatchResult.errorCount != 1) ? { return 282; };
+    (listLen<Diagnostic>(this = #branchReturnTypeMismatchResult.diagnostics) != 1) ? { return 283; };
+    (!strEqual(a = branchReturnTypeMismatchResult.diagnostics[0].message, b = "return type mismatch")) ? { return 284; };
+    (branchReturnTypeMismatchResult.diagnostics[0].span.line != 1) ? { return 285; };
+    (branchReturnTypeMismatchResult.diagnostics[0].span.column != 1) ? { return 286; };
+    return 0;
+};

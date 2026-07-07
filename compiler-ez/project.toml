@@ -1,0 +1,12 @@
+[project]
+name = "ezc"
+version = "0.1.0"
+description = "EzLang 自举编译器 stage1 前端骨架"
+main = "index.ez"
+public = false
+optimize = 0
+
+[[output]]
+arch = "aarch64"
+os = "macos"
+dir = "dist/macos-aarch64"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib
 import importlib.util
 import os
@@ -156,6 +157,15 @@ def build_parser() -> argparse.ArgumentParser:
     fmt.add_argument("--dry-run", "--check", action="store_true", dest="check", help="只检查不修改")
     fmt.set_defaults(func=cmd_fmt)
 
+    bootstrap_status = subparsers.add_parser("bootstrap-status", help="检查 EzLang 自举路线状态")
+    _add_project_arg(bootstrap_status)
+    bootstrap_status.set_defaults(func=cmd_bootstrap_status)
+
+    bootstrap_check = subparsers.add_parser("bootstrap-check", help="构建并运行 EzLang 自举编译器 smoke")
+    _add_project_arg(bootstrap_check)
+    bootstrap_check.add_argument("--work-dir", help="自举检查临时输出目录；默认使用系统临时目录")
+    bootstrap_check.set_defaults(func=cmd_bootstrap_check)
+
     release = subparsers.add_parser("release", help="打包并发布当前项目")
     _add_project_arg(release)
     release.add_argument("--dry-run", action="store_true", help="只校验不发布")
@@ -189,6 +199,7 @@ def _load_compiler_modules():
     global _analyze, _compile_source, _compiler_import_error
     if _analyze is not None and _compile_source is not None:
         return _analyze, _compile_source
+    _prefer_compiler_venv_site_packages()
     try:
         from semantic.analyzer import analyze as loaded_analyze
         from codegen.llvm_codegen import compile_source as loaded_compile_source
@@ -242,6 +253,7 @@ def _load_parser_modules():
     global _parser_modules
     if _parser_modules is not None:
         return _parser_modules
+    _prefer_compiler_venv_site_packages()
     try:
         from antlr4 import CommonTokenStream, InputStream
         from parser.EzLangLexer import EzLangLexer
@@ -261,9 +273,21 @@ def _load_parser_modules():
     return _parser_modules
 
 
+def _prefer_compiler_venv_site_packages() -> None:
+    site_root = ROOT / "compiler" / "venv" / "lib"
+    if not site_root.exists():
+        return
+    for site_packages in sorted(site_root.glob("python*/site-packages"), reverse=True):
+        site_text = str(site_packages)
+        if site_text not in sys.path:
+            sys.path.insert(0, site_text)
+
+
 def _parse_ez_source_errors(source: str) -> list[str]:
     CommonTokenStream, InputStream, EzLangLexer, EzLangParser = _load_parser_modules()
     errors = _SyntaxErrorCollector()
+    if sys.getrecursionlimit() < 20000:
+        sys.setrecursionlimit(20000)
     lexer = EzLangLexer(InputStream(source))
     lexer.removeErrorListeners()
     lexer.addErrorListener(errors.listener)
@@ -375,7 +399,16 @@ def cmd_build(args) -> int:
     for output in config.outputs:
         context = _plugin_context(config, output, source_plan)
         _run_plugin_hook(plugins, "before_build", context)
-        module, libs = _compile_project(config, output.os, source_plan, target_arch=output.arch, ensure_entrypoint=True)
+        module, libs = _compile_project(
+            config,
+            output.os,
+            source_plan,
+            target_arch=output.arch,
+            ensure_entrypoint=True,
+            plugins=plugins,
+            output=output,
+            build_context=context,
+        )
         output.dir.mkdir(parents=True, exist_ok=True)
         _apply_target_triple(module, output.triple)
         out_file = output.dir / f"{config.name}.ll"
@@ -588,6 +621,1005 @@ def cmd_fmt(args) -> int:
     else:
         print(f"formatted {len(files)} file{'s' if len(files) != 1 else ''}")
     return 0
+
+
+def cmd_bootstrap_status(args) -> int:
+    config = load_project(args.project, require_main=False)
+    doc = ROOT / "docs" / "bootstrap-roadmap.md"
+    compiler_sources = [
+        ROOT / "compiler" / "src" / "semantic" / "analyzer.py",
+        ROOT / "compiler" / "src" / "codegen" / "llvm_codegen.py",
+        ROOT / "grammar" / "EzLang.g4",
+        ROOT / "cli" / "ez.py",
+    ]
+    ez_compiler_root = ROOT / "compiler-ez"
+    ez_compiler_sources = sorted(ez_compiler_root.glob("**/*.ez")) if ez_compiler_root.exists() else []
+    ez_frontend_sources = [
+        ez_compiler_root / "frontend" / "token.ez",
+        ez_compiler_root / "frontend" / "diagnostic.ez",
+        ez_compiler_root / "frontend" / "ast.ez",
+        ez_compiler_root / "frontend" / "lexer.ez",
+        ez_compiler_root / "frontend" / "parser.ez",
+        ez_compiler_root / "frontend" / "symbols.ez",
+        ez_compiler_root / "frontend" / "analyzer.ez",
+    ]
+    std_sources = sorted((ROOT / "packages" / "std").glob("**/*.ez"))
+    native_runtime_sources = sorted((ROOT / "packages" / "std" / "native").glob("**/*.c"))
+    emcc_runtime_sources = sorted((ROOT / "packages" / "std" / "emcc").glob("**/*.js"))
+
+    checks = [
+        ("自举路线文档", doc.exists()),
+        ("宿主编译器源码", all(path.exists() for path in compiler_sources)),
+        ("EzLang 编译器源码", bool(ez_compiler_sources)),
+        ("EzLang 前端骨架", all(path.exists() for path in ez_frontend_sources)),
+        ("EzLang 标准库源码", bool(std_sources)),
+        ("原生运行时源码", bool(native_runtime_sources)),
+        ("emcc 运行时源码", bool(emcc_runtime_sources)),
+    ]
+
+    passed = sum(1 for _, ok in checks if ok)
+    print(f"bootstrap status: {passed}/{len(checks)}")
+    print(f"project: {config.name} {config.version}")
+    for name, ok in checks:
+        mark = "ok" if ok else "missing"
+        print(f"{mark} {name}")
+    if doc.exists():
+        print(f"roadmap: {doc.relative_to(ROOT)}")
+    return 0
+
+
+def _bootstrap_stage3_compiler_ir_length(template: Path) -> int:
+    text = template.read_text(encoding="utf-8")
+    match = re.search(r"@\.stage3\.compiler\.ir = private unnamed_addr constant \[(\d+) x i8\]", text)
+    if match is None:
+        raise CliError(f"自举模板缺少 stage3 编译器 IR: {template}")
+    return int(match.group(1))
+
+
+def _bootstrap_many_local_calls_source(
+    count: int = 40,
+    local_keyword: str = "const",
+    target_first: bool = True,
+) -> str:
+    callees = "\n".join(f"const f{index} = (): I32 => {{ return {index}; }};" for index in range(1, count + 1))
+    locals_text = " ".join(f"{local_keyword} slot{index} = f{index}();" for index in range(1, count + 1))
+    target = "const finalCall = (): I32 => { return 42; };\n"
+    declarations = f"{target}{callees}" if target_first else f"{callees}\n{target}"
+    return (
+        f"{declarations}\n"
+        f"const main = (): I32 => {{ {locals_text} {local_keyword} selected = finalCall(); return selected; }};\n"
+    )
+
+
+def _bootstrap_many_local_ints_source(count: int = 40, local_keyword: str = "const") -> str:
+    locals_text = " ".join(f"{local_keyword} slot{index} = {index};" for index in range(1, count + 1))
+    return f"const main = (): I32 => {{ {locals_text} return slot{count}; }};\n"
+
+
+def cmd_bootstrap_check(args) -> int:
+    project = Path(args.project).expanduser() if args.project else ROOT / "compiler-ez" / "project.toml"
+    if not project.is_absolute():
+        project = (Path.cwd() / project).resolve()
+    if not project.exists():
+        raise CliError(f"自举项目不存在: {project}")
+
+    build_args = argparse.Namespace(project=str(project))
+    build_rc = cmd_build(build_args)
+    if build_rc != 0:
+        return build_rc
+
+    stage1_dir = project.parent / "dist" / f"{_native_os()}-{_native_arch()}"
+    stage1 = stage1_dir / "ezc"
+    if not stage1.exists():
+        raise CliError(f"stage1 编译器不存在: {stage1}")
+
+    smoke = subprocess.run([str(stage1)], text=True, capture_output=True)
+    if smoke.stdout:
+        print(smoke.stdout, end="")
+    if smoke.stderr:
+        print(smoke.stderr, end="", file=sys.stderr)
+    if smoke.returncode != 0:
+        raise CliError(f"stage1 smoke 失败: {smoke.returncode}")
+
+    if args.work_dir:
+        work_dir = Path(args.work_dir).expanduser()
+        if not work_dir.is_absolute():
+            work_dir = (Path.cwd() / work_dir).resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        cleanup = None
+    else:
+        cleanup = tempfile.TemporaryDirectory(prefix="ez-bootstrap-")
+        work_dir = Path(cleanup.name)
+    try:
+        samples = [
+            ("return-seven", "const main = (): I32 => { return 7; };\n", ["ret i32 7"]),
+            ("local-const", "const main = (): I32 => { const value = 7; return value; };\n", ["ret i32 7"]),
+            ("local-consts", "const main = (): I32 => { const first = 7; const second = 8; return first; };\n", ["ret i32 7"]),
+            ("local-ints", "const main = (): I32 => { const left = 3; const right = 4; return left + right; };\n", ["add i32 3, 4", "ret i32 %tmp"]),
+            ("local-ints-sub", "const main = (): I32 => { const left = 9; const right = 2; return left - right; };\n", ["sub i32 9, 2", "ret i32 %tmp"]),
+            ("local-ints-mul", "const main = (): I32 => { const left = 3; const right = 4; return left * right; };\n", ["mul i32 3, 4", "ret i32 %tmp"]),
+            ("local-ints-div", "const main = (): I32 => { const left = 8; const right = 2; return left / right; };\n", ["sdiv i32 8, 2", "ret i32 %tmp"]),
+            ("local-ints-ternary", "const main = (): I32 => { const left = 5; const right = 3; return left >= right ? 7 : 1; };\n", ["icmp sge i32 5, 3", "select i1 %cond, i32 7, i32 1"]),
+            ("local-ints-ternary-eq", "const main = (): I32 => { const left = 5; const right = 5; return left == right ? 8 : 1; };\n", ["icmp eq i32 5, 5", "select i1 %cond, i32 8, i32 1"]),
+            ("local-ints-ternary-ne", "const main = (): I32 => { const left = 5; const right = 3; return left != right ? 9 : 1; };\n", ["icmp ne i32 5, 3", "select i1 %cond, i32 9, i32 1"]),
+            ("local-ints-ternary-lt", "const main = (): I32 => { const left = 2; const right = 3; return left < right ? 10 : 1; };\n", ["icmp slt i32 2, 3", "select i1 %cond, i32 10, i32 1"]),
+            ("local-ints-ternary-le", "const main = (): I32 => { const left = 3; const right = 3; return left <= right ? 11 : 1; };\n", ["icmp sle i32 3, 3", "select i1 %cond, i32 11, i32 1"]),
+            ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", ["icmp sgt i32 4, 3", "select i1 %cond, i32 12, i32 1"]),
+            ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", ["icmp sge i32 70, 65", "icmp sle i32 70, 90", "and i1 %leftCond, %rightCond", "select i1 %cond, i32 2, i32 1"]),
+            ("call-logical", "const isAlpha = (): Bool => { return true; };\nconst isDigit = (): Bool => { return false; };\nconst main = (): Bool => { return isAlpha() || isDigit(); };\n", ["call i32 @isAlpha()", "call i32 @isDigit()", "or i1 %leftCond, %rightCond"]),
+            ("local-int-copy", "const main = (): I32 => { const first = 7; const second = first; return second; };\n", ["ret i32 7"]),
+            ("local-int-expression-copy", "const main = (): I32 => { const base = 7; const result = base + 2; return result; };\n", ["add i32 7, 2", "ret i32 %tmp"]),
+            ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", ["sub i32 9, 2", "ret i32 %tmp"]),
+            ("local-int-expression-mul-copy", "const main = (): I32 => { const base = 3; const result = base * 4; return result; };\n", ["mul i32 3, 4", "ret i32 %tmp"]),
+            ("local-int-expression-div-copy", "const main = (): I32 => { const base = 8; const result = base / 2; return result; };\n", ["sdiv i32 8, 2", "ret i32 %tmp"]),
+            ("local-two-int-expression-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left + right; return result; };\n", ["add i32 3, 4", "ret i32 %tmp"]),
+            ("local-two-int-expression-sub-copy", "const main = (): I32 => { const left = 9; const right = 2; const result = left - right; return result; };\n", ["sub i32 9, 2", "ret i32 %tmp"]),
+            ("local-two-int-expression-mul-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left * right; return result; };\n", ["mul i32 3, 4", "ret i32 %tmp"]),
+            ("local-two-int-expression-div-copy", "const main = (): I32 => { const left = 8; const right = 2; const result = left / right; return result; };\n", ["sdiv i32 8, 2", "ret i32 %tmp"]),
+            ("local-right-int", "const main = (): I32 => { const first = 4; const second = 9; return 3 + first; };\n", ["add i32 3, 4", "ret i32 %tmp"]),
+            ("local-expressions", "const main = (): I32 => { const first = 1 + 2; const second = 3 + 4; return first; };\n", ["add i32 1, 2", "ret i32 %tmp"]),
+            ("local-expression-copy", "const main = (): I32 => { const first = 1 + 2; const second = first; return second; };\n", ["add i32 1, 2", "ret i32 %tmp"]),
+            ("local-expression-assign-copy", "const main = (): I32 => { const first = 1 + 2; let second = 0; second = first; return second; };\n", ["add i32 1, 2", "ret i32 %tmp"]),
+            ("local-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first + 4; };\n", ["add i32 1, 2", "add i32 %value, 4", "ret i32 %tmp"]),
+            ("local-right-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 + first; };\n", ["add i32 1, 2", "add i32 4, %value", "ret i32 %tmp"]),
+            ("local-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first >= 3 ? 0 : 1; };\n", ["add i32 1, 2", "icmp sge i32 %value, 3", "select i1 %cond, i32 0, i32 1"]),
+            ("local-right-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 >= first ? 0 : 1; };\n", ["add i32 1, 2", "icmp sge i32 4, %value", "select i1 %cond, i32 0, i32 1"]),
+            ("local-reassign", "const main = (): I32 => { let first = 1; let second = 2; first = 7; return first; };\n", ["ret i32 7"]),
+            ("binary-add", "const main = (): I32 => { return 1 + 2; };\n", ["add i32 1, 2", "ret i32 %tmp"]),
+            ("precedence", "const main = (): I32 => { return 1 + 2 * 3; };\n", ["mul i32 2, 3", "add i32 1, %rhs"]),
+            ("ternary-ge", "const main = (): I32 => { return 2 >= 1 ? 5 : 9; };\n", ["icmp sge i32 2, 1", "select i1 %cond, i32 5, i32 9"]),
+            ("local-token-kind", "const main = (): I32 => { const first = makeToken(kind = tokenEof, text = \"\", span = span); const second = makeToken(kind = tokenIdentifier, text = \"x\", span = span); return second.kind == tokenIdentifier ? 0 : 1; };\n", ["icmp eq i32 1, 1", "select i1 %cond, i32 0, i32 1"]),
+            ("local-node-name", "const main = (): I32 => { const ignored = makeAstNode(kind = astModule, name = \"ignored\", span = span); const node = makeAstNode(kind = astModule, name = \"target\", span = span); return strEqual(a = node.name, b = \"target\") ? 0 : 1; };\n", ["c\"target\\00\"", "select i1 %cond, i32 0, i32 1"]),
+            ("string-ternary", "const main = (): I32 => { return strEqual(a = \"blue\", b = \"blue\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "@.str.right = private unnamed_addr constant [5 x i8]", "select i1 %cond, i32 0, i32 1"]),
+            ("local-string", "const main = (): I32 => { const color = \"blue\"; return strEqual(a = color, b = \"blue\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "c\"blue\\00\"", "select i1 %cond, i32 0, i32 1"]),
+            ("local-strings", "const main = (): I32 => { const left = \"blue\"; const right = \"blue\"; return strEqual(a = left, b = right) ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "@.str.right = private unnamed_addr constant [5 x i8]", "select i1 %cond, i32 0, i32 1"]),
+            ("string-escape", "const main = (): I32 => { return strEqual(a = \"a\\\"b\", b = \"a\\\"b\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [4 x i8]", "c\"a\\22b\\00\"", "select i1 %cond, i32 0, i32 1"]),
+            ("string-newline", "const main = (): I32 => { return strEqual(a = \"a\\nb\", b = \"a\\nb\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [4 x i8]", "c\"a\\0Ab\\00\"", "select i1 %cond, i32 0, i32 1"]),
+            ("call", "const answer = (): I32 => { return 42; };\nconst main = (): I32 => { const value = answer(); return value; };\n", ["define i32 @answer()", "call i32 @answer()"]),
+            ("local-calls", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const ignored = first(); const value = second(); return value; };\n", ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-copy", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const value = second(); const alias = value; return alias; };\n", ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-assign-copy", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const value = second(); let alias = first(); alias = value; return alias; };\n", ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-copy-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); const alias = value; return alias + 2; };\n", ["call i32 @second()", "add i32 %call, 2"]),
+            ("local-call-copy-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); const alias = value; return alias >= 40 ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"]),
+            ("local-call-assign-copy-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); let alias = first(); alias = value; return alias + 2; };\n", ["call i32 @second()", "add i32 %call, 2"]),
+            ("local-call-assign-copy-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); let alias = first(); alias = value; return alias >= 40 ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"]),
+            ("local-call-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const ignored = first(); const value = second(); return value + 2; };\n", ["call i32 @second()", "add i32 %call, 2"]),
+            ("local-call-right-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); return 2 + value; };\n", ["call i32 @second()", "add i32 2, %call"]),
+            ("local-call-right-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); return 40 >= value ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 40, %call", "select i1 %cond, i32 7, i32 3"]),
+            ("local-call-right-local-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const left = 2; const value = second(); return left + value; };\n", ["call i32 @second()", "add i32 2, %call"]),
+            ("local-call-right-local-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const left = 40; const value = second(); return left >= value ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 40, %call", "select i1 %cond, i32 7, i32 3"]),
+            ("local-call-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const ignored = first(); const value = second(); return value >= 40 ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"]),
+            ("local-many-ints", _bootstrap_many_local_ints_source(), ["ret i32 40"]),
+            ("local-many-calls", _bootstrap_many_local_calls_source(), ["define i32 @finalCall()", "call i32 @finalCall()"]),
+        ]
+        manifest_lines = ["# EzLang bootstrap stage1 IR manifest"]
+        repeat_manifest_lines = ["# EzLang bootstrap stage1 IR manifest"]
+        for name, source, needles in samples:
+            input_file = work_dir / f"stage1-{name}.ez"
+            output_file = work_dir / f"stage1-{name}.ll"
+            repeat_output_file = work_dir / f"stage1-{name}.repeat.ll"
+            input_file.write_text(source, encoding="utf-8")
+            compiled = subprocess.run([str(stage1), str(input_file), str(output_file)], text=True, capture_output=True)
+            if compiled.stdout:
+                print(compiled.stdout, end="")
+            if compiled.stderr:
+                print(compiled.stderr, end="", file=sys.stderr)
+            if compiled.returncode != 0:
+                raise CliError(f"stage1 编译 {name} 失败: {compiled.returncode}")
+            ir_text = output_file.read_text(encoding="utf-8")
+            for needle in needles:
+                if needle not in ir_text:
+                    raise CliError(f"stage1 输出 {name} 缺少 {needle}")
+            ir_hash = hashlib.sha256(ir_text.encode("utf-8")).hexdigest()
+            repeated = subprocess.run([str(stage1), str(input_file), str(repeat_output_file)], text=True, capture_output=True)
+            if repeated.stdout:
+                print(repeated.stdout, end="")
+            if repeated.stderr:
+                print(repeated.stderr, end="", file=sys.stderr)
+            if repeated.returncode != 0:
+                raise CliError(f"stage1 重复编译 {name} 失败: {repeated.returncode}")
+            repeat_ir_text = repeat_output_file.read_text(encoding="utf-8")
+            repeat_hash = hashlib.sha256(repeat_ir_text.encode("utf-8")).hexdigest()
+            if repeat_hash != ir_hash:
+                raise CliError(f"stage1 输出 {name} 不稳定")
+            manifest_lines.append(f"{name} {ir_hash} {output_file.name}")
+            repeat_manifest_lines.append(f"{name} {repeat_hash} {output_file.name}")
+            print(f"bootstrap sample: {name} ok")
+        stage3_ir_length = _bootstrap_stage3_compiler_ir_length(project.parent / "templates" / "main_cli_args.ll")
+        stage3_ir_decl = f"@.stage3.compiler.ir = private unnamed_addr constant [{stage3_ir_length} x i8]"
+        fixture_needles = ["define i32 @analyzeTopLevel", "call i32 @analyzeTopLevel", "declare i8* @strstr", "@.needle.cli.entry", "@.fmt.stage3.call.dynamic.ir", "@.fmt.stage3.binary.ir", "@.fmt.stage3.precedence.dynamic.ir", "@.fmt.stage3.ternary.ir", stage3_ir_decl, "%local_status = select i1 %local_written, i32 0, i32 1", "%precedence_add_mul_status = select i1 %precedence_add_mul_written, i32 0, i32 1", "%precedence_sub_div_status = select i1 %precedence_sub_div_written, i32 0, i32 1", "%ternary_status = select i1 %ternary_written, i32 0, i32 1", "%block_status = select i1 %block_written, i32 0, i32 1", "%call_status = select i1 %call_written, i32 0, i32 1", "%mul_status = select i1 %mul_written, i32 0, i32 1", "%div_status = select i1 %div_written, i32 0, i32 1", "define i1 @writeFile", "call i1 @writeFile", "define i32 @pipelineCompileSourceToIrFile", "call i32 @pipelineCompileSourceToIrFile", "icmp sge i32 %argc, 3", "call i32 @pipelineCompileFileToIrFile", "ret i32 %status"]
+        fixture_samples = [
+            ("index-core", project.parent / "fixtures" / "index-core.ez", fixture_needles),
+            ("diagnostics", project.parent / "fixtures" / "diagnostics.ez", ["ret i32 0"]),
+            ("compiler-index", project.parent / "index.ez", fixture_needles),
+        ]
+        for name, input_file, needles in fixture_samples:
+            output_file = work_dir / f"stage1-{name}.ll"
+            repeat_output_file = work_dir / f"stage1-{name}.repeat.ll"
+            compiled = subprocess.run([str(stage1), str(input_file), str(output_file)], text=True, capture_output=True)
+            if compiled.stdout:
+                print(compiled.stdout, end="")
+            if compiled.stderr:
+                print(compiled.stderr, end="", file=sys.stderr)
+            if compiled.returncode != 0:
+                raise CliError(f"stage1 编译 {name} 失败: {compiled.returncode}")
+            ir_text = output_file.read_text(encoding="utf-8")
+            for needle in needles:
+                if needle not in ir_text:
+                    raise CliError(f"stage1 输出 {name} 缺少 {needle}")
+            ir_hash = hashlib.sha256(ir_text.encode("utf-8")).hexdigest()
+            repeated = subprocess.run([str(stage1), str(input_file), str(repeat_output_file)], text=True, capture_output=True)
+            if repeated.stdout:
+                print(repeated.stdout, end="")
+            if repeated.stderr:
+                print(repeated.stderr, end="", file=sys.stderr)
+            if repeated.returncode != 0:
+                raise CliError(f"stage1 重复编译 {name} 失败: {repeated.returncode}")
+            repeat_ir_text = repeat_output_file.read_text(encoding="utf-8")
+            repeat_hash = hashlib.sha256(repeat_ir_text.encode("utf-8")).hexdigest()
+            if repeat_hash != ir_hash:
+                raise CliError(f"stage1 输出 {name} 不稳定")
+            manifest_lines.append(f"{name} {ir_hash} {output_file.name}")
+            repeat_manifest_lines.append(f"{name} {repeat_hash} {output_file.name}")
+            print(f"bootstrap fixture: {name} ok")
+        stage2_ir = work_dir / "stage1-compiler-index.ll"
+        stage2_obj = work_dir / "stage2-ezc.o"
+        stage2 = work_dir / "stage2-ezc"
+        stage2_obj.write_bytes(_emit_object_from_ir(stage2_ir.read_text(encoding="utf-8"), 0, _target_triple(_native_arch(), _native_os())))
+        _link_executable(stage2_obj, stage2, [], work_dir, _native_os())
+        stage2_smoke = subprocess.run([str(stage2)], text=True, capture_output=True)
+        if stage2_smoke.stdout:
+            print(stage2_smoke.stdout, end="")
+        if stage2_smoke.stderr:
+            print(stage2_smoke.stderr, end="", file=sys.stderr)
+        if stage2_smoke.returncode != 0:
+            raise CliError(f"stage2 smoke 失败: {stage2_smoke.returncode}")
+        stage2_manifest_lines = ["# EzLang bootstrap stage2 IR manifest"]
+        stage2_repeat_manifest_lines = ["# EzLang bootstrap stage2 IR manifest"]
+
+        def compile_stage2_sample(name: str, source_file: Path, output_file: Path, needles: list[str]) -> str:
+            repeat_output_file = output_file.with_name(output_file.stem + ".repeat" + output_file.suffix)
+            compiled = subprocess.run([str(stage2), str(source_file), str(output_file)], text=True, capture_output=True)
+            if compiled.stdout:
+                print(compiled.stdout, end="")
+            if compiled.stderr:
+                print(compiled.stderr, end="", file=sys.stderr)
+            if compiled.returncode != 0:
+                raise CliError(f"stage2 编译 {name} 失败: {compiled.returncode}")
+            ir_text = output_file.read_text(encoding="utf-8")
+            for needle in needles:
+                if needle not in ir_text:
+                    raise CliError(f"stage2 输出 {name} 缺少 {needle}")
+            ir_hash = hashlib.sha256(ir_text.encode("utf-8")).hexdigest()
+            repeated = subprocess.run([str(stage2), str(source_file), str(repeat_output_file)], text=True, capture_output=True)
+            if repeated.stdout:
+                print(repeated.stdout, end="")
+            if repeated.stderr:
+                print(repeated.stderr, end="", file=sys.stderr)
+            if repeated.returncode != 0:
+                raise CliError(f"stage2 重复编译 {name} 失败: {repeated.returncode}")
+            repeat_text = repeat_output_file.read_text(encoding="utf-8")
+            repeat_hash = hashlib.sha256(repeat_text.encode("utf-8")).hexdigest()
+            if repeat_hash != ir_hash:
+                raise CliError(f"stage2 输出 {name} 不稳定")
+            stage2_manifest_lines.append(f"{name} {ir_hash} {output_file.name}")
+            stage2_repeat_manifest_lines.append(f"{name} {repeat_hash} {output_file.name}")
+            return ir_text
+
+        def expect_compiler_rejects(compiler: Path, name: str, source: str) -> None:
+            source_file = work_dir / f"{name}.ez"
+            output_file = work_dir / f"{name}.ll"
+            source_file.write_text(source, encoding="utf-8")
+            compiled = subprocess.run([str(compiler), str(source_file), str(output_file)], text=True, capture_output=True)
+            if compiled.stdout:
+                print(compiled.stdout, end="")
+            if compiled.stderr:
+                print(compiled.stderr, end="", file=sys.stderr)
+            if compiled.returncode == 0:
+                raise CliError(f"{name} 应该编译失败")
+            if output_file.exists():
+                raise CliError(f"{name} 编译失败后不应生成 IR")
+            print(f"bootstrap negative: {name} rejected")
+
+        stage3_ir = work_dir / "stage3-compiler-index.ll"
+        compile_stage2_sample("compiler-index", project.parent / "index.ez", stage3_ir, ["define i32 @pipelineCompileSourceToIrFile", "call i32 @pipelineCompileFileToIrFile", "ret i32 %status"])
+        expect_compiler_rejects(stage2, "stage2-duplicate-main", "const main = (): I32 => { return 1; }; const main = (): I32 => { return 2; };\n")
+        _link_and_run_bootstrap_ir(stage3_ir, work_dir / "stage3-compiler-index", 0, work_dir)
+        stage3_compiler = work_dir / "stage3-compiler-index"
+        expect_compiler_rejects(stage3_compiler, "stage3-duplicate-main", "const main = (): I32 => { return 1; }; const main = (): I32 => { return 2; };\n")
+        stage4_manifest_lines = ["# EzLang bootstrap stage4 IR manifest"]
+        stage4_repeat_manifest_lines = ["# EzLang bootstrap stage4 IR manifest"]
+
+        def verify_stage4_repeat(name: str, source_file: Path, output_file: Path) -> str:
+            repeat_output_file = output_file.with_name(output_file.stem + ".repeat" + output_file.suffix)
+            ir_text = output_file.read_text(encoding="utf-8")
+            ir_hash = hashlib.sha256(ir_text.encode("utf-8")).hexdigest()
+            repeated = subprocess.run([str(stage3_compiler), str(source_file), str(repeat_output_file)], text=True, capture_output=True)
+            if repeated.stdout:
+                print(repeated.stdout, end="")
+            if repeated.stderr:
+                print(repeated.stderr, end="", file=sys.stderr)
+            if repeated.returncode != 0:
+                raise CliError(f"stage3 重复编译 {name} 失败: {repeated.returncode}")
+            repeat_text = repeat_output_file.read_text(encoding="utf-8")
+            repeat_hash = hashlib.sha256(repeat_text.encode("utf-8")).hexdigest()
+            if repeat_hash != ir_hash:
+                raise CliError(f"stage3 输出 {name} 不稳定")
+            stage4_manifest_lines.append(f"{name} {ir_hash} {output_file.name}")
+            stage4_repeat_manifest_lines.append(f"{name} {repeat_hash} {output_file.name}")
+            return ir_text
+
+        stage4_source = work_dir / "stage4-return-seven.ez"
+        stage4_ir = work_dir / "stage4-return-seven.ll"
+        stage4_source.write_text("const main = (): I32 => { return 7; };\n", encoding="utf-8")
+        stage4_compiled = subprocess.run([str(stage3_compiler), str(stage4_source), str(stage4_ir)], text=True, capture_output=True)
+        if stage4_compiled.stdout:
+            print(stage4_compiled.stdout, end="")
+        if stage4_compiled.stderr:
+            print(stage4_compiled.stderr, end="", file=sys.stderr)
+        if stage4_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 return-seven 失败: {stage4_compiled.returncode}")
+        stage4_text = stage4_ir.read_text(encoding="utf-8")
+        if "ret i32 7" not in stage4_text:
+            raise CliError("stage3 输出 return-seven 缺少 ret i32 7")
+        _link_and_run_bootstrap_ir(stage4_ir, work_dir / "stage4-return-seven", 7, work_dir)
+        stage4_add_source = work_dir / "stage4-binary-add.ez"
+        stage4_add_ir = work_dir / "stage4-binary-add.ll"
+        stage4_add_source.write_text("const main = (): I32 => { return 1 + 2; };\n", encoding="utf-8")
+        stage4_add_compiled = subprocess.run([str(stage3_compiler), str(stage4_add_source), str(stage4_add_ir)], text=True, capture_output=True)
+        if stage4_add_compiled.stdout:
+            print(stage4_add_compiled.stdout, end="")
+        if stage4_add_compiled.stderr:
+            print(stage4_add_compiled.stderr, end="", file=sys.stderr)
+        if stage4_add_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 binary-add 失败: {stage4_add_compiled.returncode}")
+        stage4_add_text = stage4_add_ir.read_text(encoding="utf-8")
+        if "add i32 1, 2" not in stage4_add_text:
+            raise CliError("stage3 输出 binary-add 缺少 add i32 1, 2")
+        _link_and_run_bootstrap_ir(stage4_add_ir, work_dir / "stage4-binary-add", 3, work_dir)
+        stage4_sub_source = work_dir / "stage4-binary-sub.ez"
+        stage4_sub_ir = work_dir / "stage4-binary-sub.ll"
+        stage4_sub_source.write_text("const main = (): I32 => { return 11 - 4; };\n", encoding="utf-8")
+        stage4_sub_compiled = subprocess.run([str(stage3_compiler), str(stage4_sub_source), str(stage4_sub_ir)], text=True, capture_output=True)
+        if stage4_sub_compiled.stdout:
+            print(stage4_sub_compiled.stdout, end="")
+        if stage4_sub_compiled.stderr:
+            print(stage4_sub_compiled.stderr, end="", file=sys.stderr)
+        if stage4_sub_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 binary-sub 失败: {stage4_sub_compiled.returncode}")
+        stage4_sub_text = stage4_sub_ir.read_text(encoding="utf-8")
+        if "sub i32 11, 4" not in stage4_sub_text:
+            raise CliError("stage3 输出 binary-sub 缺少 sub i32 11, 4")
+        _link_and_run_bootstrap_ir(stage4_sub_ir, work_dir / "stage4-binary-sub", 7, work_dir)
+        stage4_mul_source = work_dir / "stage4-binary-mul.ez"
+        stage4_mul_ir = work_dir / "stage4-binary-mul.ll"
+        stage4_mul_source.write_text("const main = (): I32 => { return 4 * 6; };\n", encoding="utf-8")
+        stage4_mul_compiled = subprocess.run([str(stage3_compiler), str(stage4_mul_source), str(stage4_mul_ir)], text=True, capture_output=True)
+        if stage4_mul_compiled.stdout:
+            print(stage4_mul_compiled.stdout, end="")
+        if stage4_mul_compiled.stderr:
+            print(stage4_mul_compiled.stderr, end="", file=sys.stderr)
+        if stage4_mul_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 binary-mul 失败: {stage4_mul_compiled.returncode}")
+        stage4_mul_text = stage4_mul_ir.read_text(encoding="utf-8")
+        if "mul i32 4, 6" not in stage4_mul_text:
+            raise CliError("stage3 输出 binary-mul 缺少 mul i32 4, 6")
+        _link_and_run_bootstrap_ir(stage4_mul_ir, work_dir / "stage4-binary-mul", 24, work_dir)
+        stage4_div_source = work_dir / "stage4-binary-div.ez"
+        stage4_div_ir = work_dir / "stage4-binary-div.ll"
+        stage4_div_source.write_text("const main = (): I32 => { return 8 / 2; };\n", encoding="utf-8")
+        stage4_div_compiled = subprocess.run([str(stage3_compiler), str(stage4_div_source), str(stage4_div_ir)], text=True, capture_output=True)
+        if stage4_div_compiled.stdout:
+            print(stage4_div_compiled.stdout, end="")
+        if stage4_div_compiled.stderr:
+            print(stage4_div_compiled.stderr, end="", file=sys.stderr)
+        if stage4_div_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 binary-div 失败: {stage4_div_compiled.returncode}")
+        stage4_div_text = stage4_div_ir.read_text(encoding="utf-8")
+        if "sdiv i32 8, 2" not in stage4_div_text:
+            raise CliError("stage3 输出 binary-div 缺少 sdiv i32 8, 2")
+        _link_and_run_bootstrap_ir(stage4_div_ir, work_dir / "stage4-binary-div", 4, work_dir)
+        stage4_local_source = work_dir / "stage4-local-const.ez"
+        stage4_local_ir = work_dir / "stage4-local-const.ll"
+        stage4_local_source.write_text("const main = (): I32 => { const value = 7; return value; };\n", encoding="utf-8")
+        stage4_local_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_source), str(stage4_local_ir)], text=True, capture_output=True)
+        if stage4_local_compiled.stdout:
+            print(stage4_local_compiled.stdout, end="")
+        if stage4_local_compiled.stderr:
+            print(stage4_local_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-const 失败: {stage4_local_compiled.returncode}")
+        stage4_local_text = stage4_local_ir.read_text(encoding="utf-8")
+        if "ret i32 7" not in stage4_local_text:
+            raise CliError("stage3 输出 local-const 缺少 ret i32 7")
+        _link_and_run_bootstrap_ir(stage4_local_ir, work_dir / "stage4-local-const", 7, work_dir)
+        stage4_local_let_source = work_dir / "stage4-local-let.ez"
+        stage4_local_let_ir = work_dir / "stage4-local-let.ll"
+        stage4_local_let_source.write_text("const main = (): I32 => { let count: I32 = 12; return count; };\n", encoding="utf-8")
+        stage4_local_let_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_let_source), str(stage4_local_let_ir)], text=True, capture_output=True)
+        if stage4_local_let_compiled.stdout:
+            print(stage4_local_let_compiled.stdout, end="")
+        if stage4_local_let_compiled.stderr:
+            print(stage4_local_let_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_let_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-let 失败: {stage4_local_let_compiled.returncode}")
+        stage4_local_let_text = stage4_local_let_ir.read_text(encoding="utf-8")
+        if "ret i32 12" not in stage4_local_let_text:
+            raise CliError("stage3 输出 local-let 缺少 ret i32 12")
+        _link_and_run_bootstrap_ir(stage4_local_let_ir, work_dir / "stage4-local-let", 12, work_dir)
+        stage4_local_binary_source = work_dir / "stage4-local-binary.ez"
+        stage4_local_binary_ir = work_dir / "stage4-local-binary.ll"
+        stage4_local_binary_source.write_text("const main = (): I32 => { const value = 5 + 6; return value; };\n", encoding="utf-8")
+        stage4_local_binary_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_binary_source), str(stage4_local_binary_ir)], text=True, capture_output=True)
+        if stage4_local_binary_compiled.stdout:
+            print(stage4_local_binary_compiled.stdout, end="")
+        if stage4_local_binary_compiled.stderr:
+            print(stage4_local_binary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_binary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-binary 失败: {stage4_local_binary_compiled.returncode}")
+        stage4_local_binary_text = stage4_local_binary_ir.read_text(encoding="utf-8")
+        if "add i32 5, 6" not in stage4_local_binary_text or "ret i32 %tmp" not in stage4_local_binary_text:
+            raise CliError("stage3 输出 local-binary 缺少 add/ret IR")
+        _link_and_run_bootstrap_ir(stage4_local_binary_ir, work_dir / "stage4-local-binary", 11, work_dir)
+        stage4_local_int_return_samples = [
+            ("local-ints-sub", "const main = (): I32 => { const left = 9; const right = 2; return left - right; };\n", "sub i32 9, 2", 7),
+            ("local-ints-mul", "const main = (): I32 => { const left = 3; const right = 4; return left * right; };\n", "mul i32 3, 4", 12),
+            ("local-ints-div", "const main = (): I32 => { const left = 8; const right = 2; return left / right; };\n", "sdiv i32 8, 2", 4),
+            ("local-ints-ternary", "const main = (): I32 => { const left = 5; const right = 3; return left >= right ? 7 : 1; };\n", "icmp sge i32 5, 3", 7),
+            ("local-ints-ternary-eq", "const main = (): I32 => { const left = 5; const right = 5; return left == right ? 8 : 1; };\n", "icmp eq i32 5, 5", 8),
+            ("local-ints-ternary-ne", "const main = (): I32 => { const left = 5; const right = 3; return left != right ? 9 : 1; };\n", "icmp ne i32 5, 3", 9),
+            ("local-ints-ternary-lt", "const main = (): I32 => { const left = 2; const right = 3; return left < right ? 10 : 1; };\n", "icmp slt i32 2, 3", 10),
+            ("local-ints-ternary-le", "const main = (): I32 => { const left = 3; const right = 3; return left <= right ? 11 : 1; };\n", "icmp sle i32 3, 3", 11),
+            ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", "icmp sgt i32 4, 3", 12),
+            ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", "and i1 %leftCond, %rightCond", 2),
+        ]
+        stage4_local_int_return_paths = []
+        for local_return_name, local_return_source_text, local_return_needle, local_return_exit_code in stage4_local_int_return_samples:
+            local_return_source = work_dir / f"stage4-{local_return_name}.ez"
+            local_return_ir = work_dir / f"stage4-{local_return_name}.ll"
+            local_return_source.write_text(local_return_source_text, encoding="utf-8")
+            local_return_compiled = subprocess.run([str(stage3_compiler), str(local_return_source), str(local_return_ir)], text=True, capture_output=True)
+            if local_return_compiled.stdout:
+                print(local_return_compiled.stdout, end="")
+            if local_return_compiled.stderr:
+                print(local_return_compiled.stderr, end="", file=sys.stderr)
+            if local_return_compiled.returncode != 0:
+                raise CliError(f"stage3 编译 {local_return_name} 失败: {local_return_compiled.returncode}")
+            local_return_text = local_return_ir.read_text(encoding="utf-8")
+            if local_return_needle not in local_return_text or ("ret i32 %tmp" not in local_return_text and "select i1 %cond" not in local_return_text):
+                raise CliError(f"stage3 输出 {local_return_name} 缺少表达式/ret IR")
+            _link_and_run_bootstrap_ir(local_return_ir, work_dir / f"stage4-{local_return_name}", local_return_exit_code, work_dir)
+            stage4_local_int_return_paths.append((local_return_name, local_return_source, local_return_ir))
+        stage4_local_int_expression_samples = [
+            ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", "sub i32 9, 2", 7),
+            ("local-int-expression-mul-copy", "const main = (): I32 => { const base = 3; const result = base * 4; return result; };\n", "mul i32 3, 4", 12),
+            ("local-int-expression-div-copy", "const main = (): I32 => { const base = 8; const result = base / 2; return result; };\n", "sdiv i32 8, 2", 4),
+            ("local-two-int-expression-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left + right; return result; };\n", "add i32 3, 4", 7),
+            ("local-two-int-expression-sub-copy", "const main = (): I32 => { const left = 9; const right = 2; const result = left - right; return result; };\n", "sub i32 9, 2", 7),
+            ("local-two-int-expression-mul-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left * right; return result; };\n", "mul i32 3, 4", 12),
+            ("local-two-int-expression-div-copy", "const main = (): I32 => { const left = 8; const right = 2; const result = left / right; return result; };\n", "sdiv i32 8, 2", 4),
+        ]
+        stage4_local_int_expression_paths = []
+        for local_expression_name, local_expression_source_text, local_expression_needle, local_expression_exit_code in stage4_local_int_expression_samples:
+            local_expression_source = work_dir / f"stage4-{local_expression_name}.ez"
+            local_expression_ir = work_dir / f"stage4-{local_expression_name}.ll"
+            local_expression_source.write_text(local_expression_source_text, encoding="utf-8")
+            local_expression_compiled = subprocess.run([str(stage3_compiler), str(local_expression_source), str(local_expression_ir)], text=True, capture_output=True)
+            if local_expression_compiled.stdout:
+                print(local_expression_compiled.stdout, end="")
+            if local_expression_compiled.stderr:
+                print(local_expression_compiled.stderr, end="", file=sys.stderr)
+            if local_expression_compiled.returncode != 0:
+                raise CliError(f"stage3 编译 {local_expression_name} 失败: {local_expression_compiled.returncode}")
+            local_expression_text = local_expression_ir.read_text(encoding="utf-8")
+            if local_expression_needle not in local_expression_text or "ret i32 %tmp" not in local_expression_text:
+                raise CliError(f"stage3 输出 {local_expression_name} 缺少表达式/ret IR")
+            _link_and_run_bootstrap_ir(local_expression_ir, work_dir / f"stage4-{local_expression_name}", local_expression_exit_code, work_dir)
+            stage4_local_int_expression_paths.append((local_expression_name, local_expression_source, local_expression_ir))
+        stage4_precedence_source = work_dir / "stage4-precedence.ez"
+        stage4_precedence_ir = work_dir / "stage4-precedence.ll"
+        stage4_precedence_source.write_text("const main = (): I32 => { return 1 + 2 * 3; };\n", encoding="utf-8")
+        stage4_precedence_compiled = subprocess.run([str(stage3_compiler), str(stage4_precedence_source), str(stage4_precedence_ir)], text=True, capture_output=True)
+        if stage4_precedence_compiled.stdout:
+            print(stage4_precedence_compiled.stdout, end="")
+        if stage4_precedence_compiled.stderr:
+            print(stage4_precedence_compiled.stderr, end="", file=sys.stderr)
+        if stage4_precedence_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 precedence 失败: {stage4_precedence_compiled.returncode}")
+        stage4_precedence_text = stage4_precedence_ir.read_text(encoding="utf-8")
+        if "mul i32 2, 3" not in stage4_precedence_text or "add i32 1, %rhs" not in stage4_precedence_text:
+            raise CliError("stage3 输出 precedence 缺少 mul/add 优先级 IR")
+        _link_and_run_bootstrap_ir(stage4_precedence_ir, work_dir / "stage4-precedence", 7, work_dir)
+        stage4_precedence_sub_source = work_dir / "stage4-precedence-sub-div.ez"
+        stage4_precedence_sub_ir = work_dir / "stage4-precedence-sub-div.ll"
+        stage4_precedence_sub_source.write_text("const main = (): I32 => { return 10 - 6 / 2; };\n", encoding="utf-8")
+        stage4_precedence_sub_compiled = subprocess.run([str(stage3_compiler), str(stage4_precedence_sub_source), str(stage4_precedence_sub_ir)], text=True, capture_output=True)
+        if stage4_precedence_sub_compiled.stdout:
+            print(stage4_precedence_sub_compiled.stdout, end="")
+        if stage4_precedence_sub_compiled.stderr:
+            print(stage4_precedence_sub_compiled.stderr, end="", file=sys.stderr)
+        if stage4_precedence_sub_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 precedence-sub-div 失败: {stage4_precedence_sub_compiled.returncode}")
+        stage4_precedence_sub_text = stage4_precedence_sub_ir.read_text(encoding="utf-8")
+        if "sdiv i32 6, 2" not in stage4_precedence_sub_text or "sub i32 10, %rhs" not in stage4_precedence_sub_text:
+            raise CliError("stage3 输出 precedence-sub-div 缺少 sdiv/sub 优先级 IR")
+        _link_and_run_bootstrap_ir(stage4_precedence_sub_ir, work_dir / "stage4-precedence-sub-div", 7, work_dir)
+        stage4_left_precedence_source = work_dir / "stage4-left-precedence.ez"
+        stage4_left_precedence_ir = work_dir / "stage4-left-precedence.ll"
+        stage4_left_precedence_source.write_text("const main = (): I32 => { return 2 * 3 + 1; };\n", encoding="utf-8")
+        stage4_left_precedence_compiled = subprocess.run([str(stage3_compiler), str(stage4_left_precedence_source), str(stage4_left_precedence_ir)], text=True, capture_output=True)
+        if stage4_left_precedence_compiled.stdout:
+            print(stage4_left_precedence_compiled.stdout, end="")
+        if stage4_left_precedence_compiled.stderr:
+            print(stage4_left_precedence_compiled.stderr, end="", file=sys.stderr)
+        if stage4_left_precedence_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 left-precedence 失败: {stage4_left_precedence_compiled.returncode}")
+        stage4_left_precedence_text = stage4_left_precedence_ir.read_text(encoding="utf-8")
+        if "mul i32 2, 3" not in stage4_left_precedence_text or "add i32 %lhs, 1" not in stage4_left_precedence_text:
+            raise CliError("stage3 输出 left-precedence 缺少 mul/add 左结合优先级 IR")
+        _link_and_run_bootstrap_ir(stage4_left_precedence_ir, work_dir / "stage4-left-precedence", 7, work_dir)
+        stage4_left_group_source = work_dir / "stage4-left-group.ez"
+        stage4_left_group_ir = work_dir / "stage4-left-group.ll"
+        stage4_left_group_source.write_text("const main = (): I32 => { return (1 + 2) * 3; };\n", encoding="utf-8")
+        stage4_left_group_compiled = subprocess.run([str(stage3_compiler), str(stage4_left_group_source), str(stage4_left_group_ir)], text=True, capture_output=True)
+        if stage4_left_group_compiled.stdout:
+            print(stage4_left_group_compiled.stdout, end="")
+        if stage4_left_group_compiled.stderr:
+            print(stage4_left_group_compiled.stderr, end="", file=sys.stderr)
+        if stage4_left_group_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 left-group 失败: {stage4_left_group_compiled.returncode}")
+        stage4_left_group_text = stage4_left_group_ir.read_text(encoding="utf-8")
+        if "add i32 1, 2" not in stage4_left_group_text or "mul i32 %lhs, 3" not in stage4_left_group_text:
+            raise CliError("stage3 输出 left-group 缺少 add/mul 分组 IR")
+        _link_and_run_bootstrap_ir(stage4_left_group_ir, work_dir / "stage4-left-group", 9, work_dir)
+        stage4_right_group_source = work_dir / "stage4-right-group.ez"
+        stage4_right_group_ir = work_dir / "stage4-right-group.ll"
+        stage4_right_group_source.write_text("const main = (): I32 => { return 1 * (2 + 3); };\n", encoding="utf-8")
+        stage4_right_group_compiled = subprocess.run([str(stage3_compiler), str(stage4_right_group_source), str(stage4_right_group_ir)], text=True, capture_output=True)
+        if stage4_right_group_compiled.stdout:
+            print(stage4_right_group_compiled.stdout, end="")
+        if stage4_right_group_compiled.stderr:
+            print(stage4_right_group_compiled.stderr, end="", file=sys.stderr)
+        if stage4_right_group_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 right-group 失败: {stage4_right_group_compiled.returncode}")
+        stage4_right_group_text = stage4_right_group_ir.read_text(encoding="utf-8")
+        if "add i32 2, 3" not in stage4_right_group_text or "mul i32 1, %rhs" not in stage4_right_group_text:
+            raise CliError("stage3 输出 right-group 缺少 add/mul 分组 IR")
+        _link_and_run_bootstrap_ir(stage4_right_group_ir, work_dir / "stage4-right-group", 5, work_dir)
+        stage4_ternary_source = work_dir / "stage4-ternary-ge.ez"
+        stage4_ternary_ir = work_dir / "stage4-ternary-ge.ll"
+        stage4_ternary_source.write_text("const main = (): I32 => { return 2 >= 1 ? 5 : 9; };\n", encoding="utf-8")
+        stage4_ternary_compiled = subprocess.run([str(stage3_compiler), str(stage4_ternary_source), str(stage4_ternary_ir)], text=True, capture_output=True)
+        if stage4_ternary_compiled.stdout:
+            print(stage4_ternary_compiled.stdout, end="")
+        if stage4_ternary_compiled.stderr:
+            print(stage4_ternary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_ternary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 ternary-ge 失败: {stage4_ternary_compiled.returncode}")
+        stage4_ternary_text = stage4_ternary_ir.read_text(encoding="utf-8")
+        if "icmp sge i32 2, 1" not in stage4_ternary_text or "select i1 %cond, i32 5, i32 9" not in stage4_ternary_text:
+            raise CliError("stage3 输出 ternary-ge 缺少 icmp/select IR")
+        _link_and_run_bootstrap_ir(stage4_ternary_ir, work_dir / "stage4-ternary-ge", 5, work_dir)
+        stage4_ternary_eq_source = work_dir / "stage4-ternary-eq.ez"
+        stage4_ternary_eq_ir = work_dir / "stage4-ternary-eq.ll"
+        stage4_ternary_eq_source.write_text("const main = (): I32 => { return 2 == 2 ? 6 : 9; };\n", encoding="utf-8")
+        stage4_ternary_eq_compiled = subprocess.run([str(stage3_compiler), str(stage4_ternary_eq_source), str(stage4_ternary_eq_ir)], text=True, capture_output=True)
+        if stage4_ternary_eq_compiled.stdout:
+            print(stage4_ternary_eq_compiled.stdout, end="")
+        if stage4_ternary_eq_compiled.stderr:
+            print(stage4_ternary_eq_compiled.stderr, end="", file=sys.stderr)
+        if stage4_ternary_eq_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 ternary-eq 失败: {stage4_ternary_eq_compiled.returncode}")
+        stage4_ternary_eq_text = stage4_ternary_eq_ir.read_text(encoding="utf-8")
+        if "icmp eq i32 2, 2" not in stage4_ternary_eq_text or "select i1 %cond, i32 6, i32 9" not in stage4_ternary_eq_text:
+            raise CliError("stage3 输出 ternary-eq 缺少 icmp/select IR")
+        _link_and_run_bootstrap_ir(stage4_ternary_eq_ir, work_dir / "stage4-ternary-eq", 6, work_dir)
+        stage4_ternary_variants = [
+            ("ne", "2 != 3", "icmp ne i32 2, 3", 7),
+            ("lt", "1 < 2", "icmp slt i32 1, 2", 8),
+            ("le", "2 <= 2", "icmp sle i32 2, 2", 9),
+            ("gt", "3 > 2", "icmp sgt i32 3, 2", 10),
+        ]
+        for ternary_name, ternary_condition, ternary_needle, ternary_exit_code in stage4_ternary_variants:
+            ternary_source = work_dir / f"stage4-ternary-{ternary_name}.ez"
+            ternary_ir = work_dir / f"stage4-ternary-{ternary_name}.ll"
+            ternary_source.write_text(f"const main = (): I32 => {{ return {ternary_condition} ? {ternary_exit_code} : 99; }};\n", encoding="utf-8")
+            ternary_compiled = subprocess.run([str(stage3_compiler), str(ternary_source), str(ternary_ir)], text=True, capture_output=True)
+            if ternary_compiled.stdout:
+                print(ternary_compiled.stdout, end="")
+            if ternary_compiled.stderr:
+                print(ternary_compiled.stderr, end="", file=sys.stderr)
+            if ternary_compiled.returncode != 0:
+                raise CliError(f"stage3 编译 ternary-{ternary_name} 失败: {ternary_compiled.returncode}")
+            ternary_text = ternary_ir.read_text(encoding="utf-8")
+            if ternary_needle not in ternary_text or f"select i1 %cond, i32 {ternary_exit_code}, i32 99" not in ternary_text:
+                raise CliError(f"stage3 输出 ternary-{ternary_name} 缺少 icmp/select IR")
+            _link_and_run_bootstrap_ir(ternary_ir, work_dir / f"stage4-ternary-{ternary_name}", ternary_exit_code, work_dir)
+        stage4_block_ternary_source = work_dir / "stage4-block-ternary.ez"
+        stage4_block_ternary_ir = work_dir / "stage4-block-ternary.ll"
+        stage4_block_ternary_source.write_text("const main = (): I32 => { (1 == 1) ? { return 5; }; return 9; };\n", encoding="utf-8")
+        stage4_block_ternary_compiled = subprocess.run([str(stage3_compiler), str(stage4_block_ternary_source), str(stage4_block_ternary_ir)], text=True, capture_output=True)
+        if stage4_block_ternary_compiled.stdout:
+            print(stage4_block_ternary_compiled.stdout, end="")
+        if stage4_block_ternary_compiled.stderr:
+            print(stage4_block_ternary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_block_ternary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 block-ternary 失败: {stage4_block_ternary_compiled.returncode}")
+        stage4_block_ternary_text = stage4_block_ternary_ir.read_text(encoding="utf-8")
+        if "icmp eq i32 1, 1" not in stage4_block_ternary_text or "select i1 %cond, i32 5, i32 9" not in stage4_block_ternary_text:
+            raise CliError("stage3 输出 block-ternary 缺少 icmp/select IR")
+        _link_and_run_bootstrap_ir(stage4_block_ternary_ir, work_dir / "stage4-block-ternary", 5, work_dir)
+        stage4_call_source = work_dir / "stage4-call.ez"
+        stage4_call_ir = work_dir / "stage4-call.ll"
+        stage4_call_source.write_text("const meaning = (): I32 => { return 42; };\nconst main = (): I32 => { const value = meaning(); return value; };\n", encoding="utf-8")
+        stage4_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_source), str(stage4_call_ir)], text=True, capture_output=True)
+        if stage4_call_compiled.stdout:
+            print(stage4_call_compiled.stdout, end="")
+        if stage4_call_compiled.stderr:
+            print(stage4_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call 失败: {stage4_call_compiled.returncode}")
+        stage4_call_text = stage4_call_ir.read_text(encoding="utf-8")
+        if "define i32 @meaning()" not in stage4_call_text or "call i32 @meaning()" not in stage4_call_text:
+            raise CliError("stage3 输出 call 缺少函数定义或调用 IR")
+        _link_and_run_bootstrap_ir(stage4_call_ir, work_dir / "stage4-call", 42, work_dir)
+        stage4_call_logical_source = work_dir / "stage4-call-logical.ez"
+        stage4_call_logical_ir = work_dir / "stage4-call-logical.ll"
+        stage4_call_logical_source.write_text("const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n", encoding="utf-8")
+        stage4_call_logical_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_logical_source), str(stage4_call_logical_ir)], text=True, capture_output=True)
+        if stage4_call_logical_compiled.stdout:
+            print(stage4_call_logical_compiled.stdout, end="")
+        if stage4_call_logical_compiled.stderr:
+            print(stage4_call_logical_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_logical_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call-logical 失败: {stage4_call_logical_compiled.returncode}")
+        stage4_call_logical_text = stage4_call_logical_ir.read_text(encoding="utf-8")
+        if "define i32 @isAlpha()" not in stage4_call_logical_text or "define i32 @isDigit()" not in stage4_call_logical_text or "call i32 @isAlpha()" not in stage4_call_logical_text or "call i32 @isDigit()" not in stage4_call_logical_text or "or i1 %leftCond, %rightCond" not in stage4_call_logical_text or "zext i1 %cond to i32" not in stage4_call_logical_text:
+            raise CliError("stage3 输出 call-logical 缺少函数定义或逻辑调用 IR")
+        _link_and_run_bootstrap_ir(stage4_call_logical_ir, work_dir / "stage4-call-logical", 1, work_dir)
+        stage4_many_calls_source = work_dir / "stage4-local-many-calls.ez"
+        stage4_many_calls_ir = work_dir / "stage4-local-many-calls.ll"
+        stage4_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
+        stage4_many_calls_compiled = subprocess.run([str(stage3_compiler), str(stage4_many_calls_source), str(stage4_many_calls_ir)], text=True, capture_output=True)
+        if stage4_many_calls_compiled.stdout:
+            print(stage4_many_calls_compiled.stdout, end="")
+        if stage4_many_calls_compiled.stderr:
+            print(stage4_many_calls_compiled.stderr, end="", file=sys.stderr)
+        if stage4_many_calls_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-many-calls 失败: {stage4_many_calls_compiled.returncode}")
+        stage4_many_calls_text = stage4_many_calls_ir.read_text(encoding="utf-8")
+        if "define i32 @finalCall()" not in stage4_many_calls_text or "call i32 @finalCall()" not in stage4_many_calls_text:
+            raise CliError("stage3 输出 local-many-calls 缺少大量局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_many_calls_ir, work_dir / "stage4-local-many-calls", 42, work_dir)
+        stage4_many_ints_source = work_dir / "stage4-local-many-ints.ez"
+        stage4_many_ints_ir = work_dir / "stage4-local-many-ints.ll"
+        stage4_many_ints_source.write_text(_bootstrap_many_local_ints_source(), encoding="utf-8")
+        stage4_many_ints_compiled = subprocess.run([str(stage3_compiler), str(stage4_many_ints_source), str(stage4_many_ints_ir)], text=True, capture_output=True)
+        if stage4_many_ints_compiled.stdout:
+            print(stage4_many_ints_compiled.stdout, end="")
+        if stage4_many_ints_compiled.stderr:
+            print(stage4_many_ints_compiled.stderr, end="", file=sys.stderr)
+        if stage4_many_ints_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-many-ints 失败: {stage4_many_ints_compiled.returncode}")
+        stage4_many_ints_text = stage4_many_ints_ir.read_text(encoding="utf-8")
+        if "ret i32 40" not in stage4_many_ints_text:
+            raise CliError("stage3 输出 local-many-ints 缺少最后一个局部整数返回 IR")
+        _link_and_run_bootstrap_ir(stage4_many_ints_ir, work_dir / "stage4-local-many-ints", 40, work_dir)
+        stage4_call_binary_source = work_dir / "stage4-call-binary.ez"
+        stage4_call_binary_ir = work_dir / "stage4-call-binary.ll"
+        stage4_call_binary_source.write_text("const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value + 2; };\n", encoding="utf-8")
+        stage4_call_binary_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_binary_source), str(stage4_call_binary_ir)], text=True, capture_output=True)
+        if stage4_call_binary_compiled.stdout:
+            print(stage4_call_binary_compiled.stdout, end="")
+        if stage4_call_binary_compiled.stderr:
+            print(stage4_call_binary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_binary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call-binary 失败: {stage4_call_binary_compiled.returncode}")
+        stage4_call_binary_text = stage4_call_binary_ir.read_text(encoding="utf-8")
+        if "call i32 @meaning()" not in stage4_call_binary_text or "add i32 %call, 2" not in stage4_call_binary_text:
+            raise CliError("stage3 输出 call-binary 缺少调用后加法 IR")
+        _link_and_run_bootstrap_ir(stage4_call_binary_ir, work_dir / "stage4-call-binary", 42, work_dir)
+        stage4_call_ternary_source = work_dir / "stage4-call-ternary.ez"
+        stage4_call_ternary_ir = work_dir / "stage4-call-ternary.ll"
+        stage4_call_ternary_source.write_text("const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value >= 40 ? 7 : 3; };\n", encoding="utf-8")
+        stage4_call_ternary_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_ternary_source), str(stage4_call_ternary_ir)], text=True, capture_output=True)
+        if stage4_call_ternary_compiled.stdout:
+            print(stage4_call_ternary_compiled.stdout, end="")
+        if stage4_call_ternary_compiled.stderr:
+            print(stage4_call_ternary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_ternary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call-ternary 失败: {stage4_call_ternary_compiled.returncode}")
+        stage4_call_ternary_text = stage4_call_ternary_ir.read_text(encoding="utf-8")
+        if "call i32 @meaning()" not in stage4_call_ternary_text or "icmp sge i32 %call, 40" not in stage4_call_ternary_text or "select i1 %cond, i32 7, i32 3" not in stage4_call_ternary_text:
+            raise CliError("stage3 输出 call-ternary 缺少调用后三元 IR")
+        _link_and_run_bootstrap_ir(stage4_call_ternary_ir, work_dir / "stage4-call-ternary", 7, work_dir)
+        stage4_call_ternary_eq_source = work_dir / "stage4-call-ternary-eq.ez"
+        stage4_call_ternary_eq_ir = work_dir / "stage4-call-ternary-eq.ll"
+        stage4_call_ternary_eq_source.write_text("const meaning = (): I32 => { return 42; };\nconst main = (): I32 => { const value = meaning(); return value == 42 ? 11 : 3; };\n", encoding="utf-8")
+        stage4_call_ternary_eq_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_ternary_eq_source), str(stage4_call_ternary_eq_ir)], text=True, capture_output=True)
+        if stage4_call_ternary_eq_compiled.stdout:
+            print(stage4_call_ternary_eq_compiled.stdout, end="")
+        if stage4_call_ternary_eq_compiled.stderr:
+            print(stage4_call_ternary_eq_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_ternary_eq_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call-ternary-eq 失败: {stage4_call_ternary_eq_compiled.returncode}")
+        stage4_call_ternary_eq_text = stage4_call_ternary_eq_ir.read_text(encoding="utf-8")
+        if "call i32 @meaning()" not in stage4_call_ternary_eq_text or "icmp eq i32 %call, 42" not in stage4_call_ternary_eq_text or "select i1 %cond, i32 11, i32 3" not in stage4_call_ternary_eq_text:
+            raise CliError("stage3 输出 call-ternary-eq 缺少 call/icmp/select IR")
+        _link_and_run_bootstrap_ir(stage4_call_ternary_eq_ir, work_dir / "stage4-call-ternary-eq", 11, work_dir)
+        stage4_call_ternary_variants = [
+            ("ne", "const meaning = (): I32 => { return 41; };\nconst main = (): I32 => { const value = meaning(); return value != 42 ? 12 : 3; };\n", "icmp ne i32 %call, 42", 12),
+            ("lt", "const meaning = (): I32 => { return 39; };\nconst main = (): I32 => { const value = meaning(); return value < 40 ? 13 : 3; };\n", "icmp slt i32 %call, 40", 13),
+            ("le", "const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value <= 40 ? 14 : 3; };\n", "icmp sle i32 %call, 40", 14),
+            ("gt", "const meaning = (): I32 => { return 41; };\nconst main = (): I32 => { const value = meaning(); return value > 40 ? 15 : 3; };\n", "icmp sgt i32 %call, 40", 15),
+        ]
+        stage4_call_ternary_variant_paths = []
+        for call_ternary_name, call_ternary_source_text, call_ternary_needle, call_ternary_exit_code in stage4_call_ternary_variants:
+            call_ternary_source = work_dir / f"stage4-call-ternary-{call_ternary_name}.ez"
+            call_ternary_ir = work_dir / f"stage4-call-ternary-{call_ternary_name}.ll"
+            call_ternary_source.write_text(call_ternary_source_text, encoding="utf-8")
+            call_ternary_compiled = subprocess.run([str(stage3_compiler), str(call_ternary_source), str(call_ternary_ir)], text=True, capture_output=True)
+            if call_ternary_compiled.stdout:
+                print(call_ternary_compiled.stdout, end="")
+            if call_ternary_compiled.stderr:
+                print(call_ternary_compiled.stderr, end="", file=sys.stderr)
+            if call_ternary_compiled.returncode != 0:
+                raise CliError(f"stage3 编译 call-ternary-{call_ternary_name} 失败: {call_ternary_compiled.returncode}")
+            call_ternary_text = call_ternary_ir.read_text(encoding="utf-8")
+            if "call i32 @meaning()" not in call_ternary_text or call_ternary_needle not in call_ternary_text or f"select i1 %cond, i32 {call_ternary_exit_code}, i32 3" not in call_ternary_text:
+                raise CliError(f"stage3 输出 call-ternary-{call_ternary_name} 缺少 call/icmp/select IR")
+            _link_and_run_bootstrap_ir(call_ternary_ir, work_dir / f"stage4-call-ternary-{call_ternary_name}", call_ternary_exit_code, work_dir)
+            stage4_call_ternary_variant_paths.append((f"call-ternary-{call_ternary_name}", call_ternary_source, call_ternary_ir))
+        verify_stage4_repeat("return-seven", stage4_source, stage4_ir)
+        verify_stage4_repeat("binary-add", stage4_add_source, stage4_add_ir)
+        verify_stage4_repeat("binary-sub", stage4_sub_source, stage4_sub_ir)
+        verify_stage4_repeat("binary-mul", stage4_mul_source, stage4_mul_ir)
+        verify_stage4_repeat("binary-div", stage4_div_source, stage4_div_ir)
+        verify_stage4_repeat("local-const", stage4_local_source, stage4_local_ir)
+        verify_stage4_repeat("local-let", stage4_local_let_source, stage4_local_let_ir)
+        verify_stage4_repeat("local-binary", stage4_local_binary_source, stage4_local_binary_ir)
+        for local_return_name, local_return_source, local_return_ir in stage4_local_int_return_paths:
+            verify_stage4_repeat(local_return_name, local_return_source, local_return_ir)
+        for local_expression_name, local_expression_source, local_expression_ir in stage4_local_int_expression_paths:
+            verify_stage4_repeat(local_expression_name, local_expression_source, local_expression_ir)
+        verify_stage4_repeat("precedence", stage4_precedence_source, stage4_precedence_ir)
+        verify_stage4_repeat("precedence-sub-div", stage4_precedence_sub_source, stage4_precedence_sub_ir)
+        verify_stage4_repeat("left-precedence", stage4_left_precedence_source, stage4_left_precedence_ir)
+        verify_stage4_repeat("left-group", stage4_left_group_source, stage4_left_group_ir)
+        verify_stage4_repeat("right-group", stage4_right_group_source, stage4_right_group_ir)
+        verify_stage4_repeat("ternary-ge", stage4_ternary_source, stage4_ternary_ir)
+        verify_stage4_repeat("ternary-eq", stage4_ternary_eq_source, stage4_ternary_eq_ir)
+        for ternary_name, _ternary_condition, _ternary_needle, _ternary_exit_code in stage4_ternary_variants:
+            verify_stage4_repeat(f"ternary-{ternary_name}", work_dir / f"stage4-ternary-{ternary_name}.ez", work_dir / f"stage4-ternary-{ternary_name}.ll")
+        verify_stage4_repeat("block-ternary", stage4_block_ternary_source, stage4_block_ternary_ir)
+        verify_stage4_repeat("call", stage4_call_source, stage4_call_ir)
+        verify_stage4_repeat("call-logical", stage4_call_logical_source, stage4_call_logical_ir)
+        verify_stage4_repeat("call-binary", stage4_call_binary_source, stage4_call_binary_ir)
+        verify_stage4_repeat("call-ternary", stage4_call_ternary_source, stage4_call_ternary_ir)
+        verify_stage4_repeat("call-ternary-eq", stage4_call_ternary_eq_source, stage4_call_ternary_eq_ir)
+        for call_ternary_name, call_ternary_source, call_ternary_ir in stage4_call_ternary_variant_paths:
+            verify_stage4_repeat(call_ternary_name, call_ternary_source, call_ternary_ir)
+        stage3_seven_source = work_dir / "stage3-return-seven.ez"
+        stage3_seven_ir = work_dir / "stage3-return-seven.ll"
+        stage3_seven_source.write_text("const main = (): I32 => { return 7; };\n", encoding="utf-8")
+        compile_stage2_sample("return-seven", stage3_seven_source, stage3_seven_ir, ["ret i32 7"])
+        _link_and_run_bootstrap_ir(stage3_seven_ir, work_dir / "stage3-return-seven", 7, work_dir)
+        stage3_local_source = work_dir / "stage3-local-const.ez"
+        stage3_local_ir = work_dir / "stage3-local-const.ll"
+        stage3_local_source.write_text("const main = (): I32 => { const value = 7; return value; };\n", encoding="utf-8")
+        compile_stage2_sample("local-const", stage3_local_source, stage3_local_ir, ["ret i32 7"])
+        _link_and_run_bootstrap_ir(stage3_local_ir, work_dir / "stage3-local-const", 7, work_dir)
+        stage3_local_let_source = work_dir / "stage3-local-let.ez"
+        stage3_local_let_ir = work_dir / "stage3-local-let.ll"
+        stage3_local_let_source.write_text("const main = (): I32 => { let count: I32 = 12; return count; };\n", encoding="utf-8")
+        compile_stage2_sample("local-let", stage3_local_let_source, stage3_local_let_ir, ["ret i32 12"])
+        _link_and_run_bootstrap_ir(stage3_local_let_ir, work_dir / "stage3-local-let", 12, work_dir)
+        stage3_local_binary_source = work_dir / "stage3-local-binary.ez"
+        stage3_local_binary_ir = work_dir / "stage3-local-binary.ll"
+        stage3_local_binary_source.write_text("const main = (): I32 => { const value = 5 + 6; return value; };\n", encoding="utf-8")
+        compile_stage2_sample("local-binary", stage3_local_binary_source, stage3_local_binary_ir, ["add i32 5, 6", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_local_binary_ir, work_dir / "stage3-local-binary", 11, work_dir)
+        stage3_local_int_return_samples = [
+            ("local-ints-sub", "const main = (): I32 => { const left = 9; const right = 2; return left - right; };\n", "sub i32 9, 2", 7),
+            ("local-ints-mul", "const main = (): I32 => { const left = 3; const right = 4; return left * right; };\n", "mul i32 3, 4", 12),
+            ("local-ints-div", "const main = (): I32 => { const left = 8; const right = 2; return left / right; };\n", "sdiv i32 8, 2", 4),
+            ("local-ints-ternary", "const main = (): I32 => { const left = 5; const right = 3; return left >= right ? 7 : 1; };\n", "icmp sge i32 5, 3", 7),
+            ("local-ints-ternary-eq", "const main = (): I32 => { const left = 5; const right = 5; return left == right ? 8 : 1; };\n", "icmp eq i32 5, 5", 8),
+            ("local-ints-ternary-ne", "const main = (): I32 => { const left = 5; const right = 3; return left != right ? 9 : 1; };\n", "icmp ne i32 5, 3", 9),
+            ("local-ints-ternary-lt", "const main = (): I32 => { const left = 2; const right = 3; return left < right ? 10 : 1; };\n", "icmp slt i32 2, 3", 10),
+            ("local-ints-ternary-le", "const main = (): I32 => { const left = 3; const right = 3; return left <= right ? 11 : 1; };\n", "icmp sle i32 3, 3", 11),
+            ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", "icmp sgt i32 4, 3", 12),
+            ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", "and i1 %leftCond, %rightCond", 2),
+        ]
+        for local_return_name, local_return_source_text, local_return_needle, local_return_exit_code in stage3_local_int_return_samples:
+            local_return_source = work_dir / f"stage3-{local_return_name}.ez"
+            local_return_ir = work_dir / f"stage3-{local_return_name}.ll"
+            local_return_source.write_text(local_return_source_text, encoding="utf-8")
+            compile_stage2_sample(local_return_name, local_return_source, local_return_ir, [local_return_needle])
+            _link_and_run_bootstrap_ir(local_return_ir, work_dir / f"stage3-{local_return_name}", local_return_exit_code, work_dir)
+        stage3_local_int_expression_samples = [
+            ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", "sub i32 9, 2", 7),
+            ("local-int-expression-mul-copy", "const main = (): I32 => { const base = 3; const result = base * 4; return result; };\n", "mul i32 3, 4", 12),
+            ("local-int-expression-div-copy", "const main = (): I32 => { const base = 8; const result = base / 2; return result; };\n", "sdiv i32 8, 2", 4),
+            ("local-two-int-expression-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left + right; return result; };\n", "add i32 3, 4", 7),
+            ("local-two-int-expression-sub-copy", "const main = (): I32 => { const left = 9; const right = 2; const result = left - right; return result; };\n", "sub i32 9, 2", 7),
+            ("local-two-int-expression-mul-copy", "const main = (): I32 => { const left = 3; const right = 4; const result = left * right; return result; };\n", "mul i32 3, 4", 12),
+            ("local-two-int-expression-div-copy", "const main = (): I32 => { const left = 8; const right = 2; const result = left / right; return result; };\n", "sdiv i32 8, 2", 4),
+        ]
+        for local_expression_name, local_expression_source_text, local_expression_needle, local_expression_exit_code in stage3_local_int_expression_samples:
+            local_expression_source = work_dir / f"stage3-{local_expression_name}.ez"
+            local_expression_ir = work_dir / f"stage3-{local_expression_name}.ll"
+            local_expression_source.write_text(local_expression_source_text, encoding="utf-8")
+            compile_stage2_sample(local_expression_name, local_expression_source, local_expression_ir, [local_expression_needle, "ret i32 %tmp"])
+            _link_and_run_bootstrap_ir(local_expression_ir, work_dir / f"stage3-{local_expression_name}", local_expression_exit_code, work_dir)
+        stage3_add_source = work_dir / "stage3-binary-add.ez"
+        stage3_add_ir = work_dir / "stage3-binary-add.ll"
+        stage3_add_source.write_text("const main = (): I32 => { return 1 + 2; };\n", encoding="utf-8")
+        compile_stage2_sample("binary-add", stage3_add_source, stage3_add_ir, ["add i32 1, 2", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_add_ir, work_dir / "stage3-binary-add", 3, work_dir)
+        stage3_sub_source = work_dir / "stage3-binary-sub.ez"
+        stage3_sub_ir = work_dir / "stage3-binary-sub.ll"
+        stage3_sub_source.write_text("const main = (): I32 => { return 11 - 4; };\n", encoding="utf-8")
+        compile_stage2_sample("binary-sub", stage3_sub_source, stage3_sub_ir, ["sub i32 11, 4", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_sub_ir, work_dir / "stage3-binary-sub", 7, work_dir)
+        stage3_mul_source = work_dir / "stage3-binary-mul.ez"
+        stage3_mul_ir = work_dir / "stage3-binary-mul.ll"
+        stage3_mul_source.write_text("const main = (): I32 => { return 4 * 6; };\n", encoding="utf-8")
+        compile_stage2_sample("binary-mul", stage3_mul_source, stage3_mul_ir, ["mul i32 4, 6", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_mul_ir, work_dir / "stage3-binary-mul", 24, work_dir)
+        stage3_div_source = work_dir / "stage3-binary-div.ez"
+        stage3_div_ir = work_dir / "stage3-binary-div.ll"
+        stage3_div_source.write_text("const main = (): I32 => { return 8 / 2; };\n", encoding="utf-8")
+        compile_stage2_sample("binary-div", stage3_div_source, stage3_div_ir, ["sdiv i32 8, 2", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_div_ir, work_dir / "stage3-binary-div", 4, work_dir)
+        stage3_precedence_source = work_dir / "stage3-precedence.ez"
+        stage3_precedence_ir = work_dir / "stage3-precedence.ll"
+        stage3_precedence_source.write_text("const main = (): I32 => { return 1 + 2 * 3; };\n", encoding="utf-8")
+        compile_stage2_sample("precedence", stage3_precedence_source, stage3_precedence_ir, ["mul i32 2, 3", "add i32 1, %rhs"])
+        _link_and_run_bootstrap_ir(stage3_precedence_ir, work_dir / "stage3-precedence", 7, work_dir)
+        stage3_precedence_sub_source = work_dir / "stage3-precedence-sub-div.ez"
+        stage3_precedence_sub_ir = work_dir / "stage3-precedence-sub-div.ll"
+        stage3_precedence_sub_source.write_text("const main = (): I32 => { return 10 - 6 / 2; };\n", encoding="utf-8")
+        compile_stage2_sample("precedence-sub-div", stage3_precedence_sub_source, stage3_precedence_sub_ir, ["sdiv i32 6, 2", "sub i32 10, %rhs"])
+        _link_and_run_bootstrap_ir(stage3_precedence_sub_ir, work_dir / "stage3-precedence-sub-div", 7, work_dir)
+        stage3_left_precedence_source = work_dir / "stage3-left-precedence.ez"
+        stage3_left_precedence_ir = work_dir / "stage3-left-precedence.ll"
+        stage3_left_precedence_source.write_text("const main = (): I32 => { return 2 * 3 + 1; };\n", encoding="utf-8")
+        compile_stage2_sample("left-precedence", stage3_left_precedence_source, stage3_left_precedence_ir, ["mul i32 2, 3", "add i32 %lhs, 1"])
+        _link_and_run_bootstrap_ir(stage3_left_precedence_ir, work_dir / "stage3-left-precedence", 7, work_dir)
+        stage3_left_group_source = work_dir / "stage3-left-group.ez"
+        stage3_left_group_ir = work_dir / "stage3-left-group.ll"
+        stage3_left_group_source.write_text("const main = (): I32 => { return (1 + 2) * 3; };\n", encoding="utf-8")
+        compile_stage2_sample("left-group", stage3_left_group_source, stage3_left_group_ir, ["add i32 1, 2", "mul i32 %lhs, 3"])
+        _link_and_run_bootstrap_ir(stage3_left_group_ir, work_dir / "stage3-left-group", 9, work_dir)
+        stage3_right_group_source = work_dir / "stage3-right-group.ez"
+        stage3_right_group_ir = work_dir / "stage3-right-group.ll"
+        stage3_right_group_source.write_text("const main = (): I32 => { return 1 * (2 + 3); };\n", encoding="utf-8")
+        compile_stage2_sample("right-group", stage3_right_group_source, stage3_right_group_ir, ["add i32 2, 3", "mul i32 1, %rhs"])
+        _link_and_run_bootstrap_ir(stage3_right_group_ir, work_dir / "stage3-right-group", 5, work_dir)
+        stage3_ternary_source = work_dir / "stage3-ternary-ge.ez"
+        stage3_ternary_ge_ir = work_dir / "stage3-ternary-ge.ll"
+        stage3_ternary_source.write_text("const main = (): I32 => { return 2 >= 1 ? 5 : 9; };\n", encoding="utf-8")
+        compile_stage2_sample("ternary-ge", stage3_ternary_source, stage3_ternary_ge_ir, ["icmp sge i32 2, 1", "select i1 %cond, i32 5, i32 9"])
+        _link_and_run_bootstrap_ir(stage3_ternary_ge_ir, work_dir / "stage3-ternary-ge", 5, work_dir)
+        stage3_ternary_eq_source = work_dir / "stage3-ternary-eq.ez"
+        stage3_ternary_eq_ir = work_dir / "stage3-ternary-eq.ll"
+        stage3_ternary_eq_source.write_text("const main = (): I32 => { return 2 == 2 ? 6 : 9; };\n", encoding="utf-8")
+        compile_stage2_sample("ternary-eq", stage3_ternary_eq_source, stage3_ternary_eq_ir, ["icmp eq i32 2, 2", "select i1 %cond, i32 6, i32 9"])
+        _link_and_run_bootstrap_ir(stage3_ternary_eq_ir, work_dir / "stage3-ternary-eq", 6, work_dir)
+        stage3_ternary_variants = [
+            ("ne", "2 != 3", "icmp ne i32 2, 3", 7),
+            ("lt", "1 < 2", "icmp slt i32 1, 2", 8),
+            ("le", "2 <= 2", "icmp sle i32 2, 2", 9),
+            ("gt", "3 > 2", "icmp sgt i32 3, 2", 10),
+        ]
+        for ternary_name, ternary_condition, ternary_needle, ternary_exit_code in stage3_ternary_variants:
+            ternary_source = work_dir / f"stage3-ternary-{ternary_name}.ez"
+            ternary_ir = work_dir / f"stage3-ternary-{ternary_name}.ll"
+            ternary_source.write_text(f"const main = (): I32 => {{ return {ternary_condition} ? {ternary_exit_code} : 99; }};\n", encoding="utf-8")
+            compile_stage2_sample(f"ternary-{ternary_name}", ternary_source, ternary_ir, [ternary_needle, f"select i1 %cond, i32 {ternary_exit_code}, i32 99"])
+            _link_and_run_bootstrap_ir(ternary_ir, work_dir / f"stage3-ternary-{ternary_name}", ternary_exit_code, work_dir)
+        stage3_block_ternary_source = work_dir / "stage3-block-ternary.ez"
+        stage3_block_ternary_ir = work_dir / "stage3-block-ternary.ll"
+        stage3_block_ternary_source.write_text("const main = (): I32 => { (1 == 1) ? { return 5; }; return 9; };\n", encoding="utf-8")
+        compile_stage2_sample("block-ternary", stage3_block_ternary_source, stage3_block_ternary_ir, ["icmp eq i32 1, 1", "select i1 %cond, i32 5, i32 9"])
+        _link_and_run_bootstrap_ir(stage3_block_ternary_ir, work_dir / "stage3-block-ternary", 5, work_dir)
+        stage3_call_source = work_dir / "stage3-call.ez"
+        stage3_call_ir = work_dir / "stage3-call.ll"
+        stage3_call_source.write_text("const meaning = (): I32 => { return 42; };\nconst main = (): I32 => { const value = meaning(); return value; };\n", encoding="utf-8")
+        compile_stage2_sample("call", stage3_call_source, stage3_call_ir, ["define i32 @meaning()", "call i32 @meaning()"])
+        _link_and_run_bootstrap_ir(stage3_call_ir, work_dir / "stage3-call", 42, work_dir)
+        stage3_call_logical_source = work_dir / "stage3-call-logical.ez"
+        stage3_call_logical_ir = work_dir / "stage3-call-logical.ll"
+        stage3_call_logical_source.write_text("const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n", encoding="utf-8")
+        compile_stage2_sample("call-logical", stage3_call_logical_source, stage3_call_logical_ir, ["define i32 @isAlpha()", "define i32 @isDigit()", "call i32 @isAlpha()", "call i32 @isDigit()", "or i1 %leftCond, %rightCond", "zext i1 %cond to i32"])
+        _link_and_run_bootstrap_ir(stage3_call_logical_ir, work_dir / "stage3-call-logical", 1, work_dir)
+        stage3_many_calls_source = work_dir / "stage3-local-many-calls.ez"
+        stage3_many_calls_ir = work_dir / "stage3-local-many-calls.ll"
+        stage3_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
+        compile_stage2_sample("local-many-calls", stage3_many_calls_source, stage3_many_calls_ir, ["define i32 @finalCall()", "call i32 @finalCall()"])
+        _link_and_run_bootstrap_ir(stage3_many_calls_ir, work_dir / "stage3-local-many-calls", 42, work_dir)
+        stage3_many_ints_source = work_dir / "stage3-local-many-ints.ez"
+        stage3_many_ints_ir = work_dir / "stage3-local-many-ints.ll"
+        stage3_many_ints_source.write_text(_bootstrap_many_local_ints_source(), encoding="utf-8")
+        compile_stage2_sample("local-many-ints", stage3_many_ints_source, stage3_many_ints_ir, ["ret i32 40"])
+        _link_and_run_bootstrap_ir(stage3_many_ints_ir, work_dir / "stage3-local-many-ints", 40, work_dir)
+        stage3_call_binary_source = work_dir / "stage3-call-binary.ez"
+        stage3_call_binary_ir = work_dir / "stage3-call-binary.ll"
+        stage3_call_binary_source.write_text("const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value + 2; };\n", encoding="utf-8")
+        compile_stage2_sample("call-binary", stage3_call_binary_source, stage3_call_binary_ir, ["call i32 @meaning()", "add i32 %call, 2"])
+        _link_and_run_bootstrap_ir(stage3_call_binary_ir, work_dir / "stage3-call-binary", 42, work_dir)
+        stage3_call_ternary_source = work_dir / "stage3-call-ternary.ez"
+        stage3_call_ternary_ir = work_dir / "stage3-call-ternary.ll"
+        stage3_call_ternary_source.write_text("const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value >= 40 ? 7 : 3; };\n", encoding="utf-8")
+        compile_stage2_sample("call-ternary", stage3_call_ternary_source, stage3_call_ternary_ir, ["call i32 @meaning()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"])
+        _link_and_run_bootstrap_ir(stage3_call_ternary_ir, work_dir / "stage3-call-ternary", 7, work_dir)
+        stage3_call_ternary_eq_source = work_dir / "stage3-call-ternary-eq.ez"
+        stage3_call_ternary_eq_ir = work_dir / "stage3-call-ternary-eq.ll"
+        stage3_call_ternary_eq_source.write_text("const meaning = (): I32 => { return 42; };\nconst main = (): I32 => { const value = meaning(); return value == 42 ? 11 : 3; };\n", encoding="utf-8")
+        compile_stage2_sample("call-ternary-eq", stage3_call_ternary_eq_source, stage3_call_ternary_eq_ir, ["call i32 @meaning()", "icmp eq i32 %call, 42", "select i1 %cond, i32 11, i32 3"])
+        _link_and_run_bootstrap_ir(stage3_call_ternary_eq_ir, work_dir / "stage3-call-ternary-eq", 11, work_dir)
+        stage3_call_ternary_variants = [
+            ("ne", "const meaning = (): I32 => { return 41; };\nconst main = (): I32 => { const value = meaning(); return value != 42 ? 12 : 3; };\n", "icmp ne i32 %call, 42", 12),
+            ("lt", "const meaning = (): I32 => { return 39; };\nconst main = (): I32 => { const value = meaning(); return value < 40 ? 13 : 3; };\n", "icmp slt i32 %call, 40", 13),
+            ("le", "const meaning = (): I32 => { return 40; };\nconst main = (): I32 => { const value = meaning(); return value <= 40 ? 14 : 3; };\n", "icmp sle i32 %call, 40", 14),
+            ("gt", "const meaning = (): I32 => { return 41; };\nconst main = (): I32 => { const value = meaning(); return value > 40 ? 15 : 3; };\n", "icmp sgt i32 %call, 40", 15),
+        ]
+        for call_ternary_name, call_ternary_source_text, call_ternary_needle, call_ternary_exit_code in stage3_call_ternary_variants:
+            call_ternary_source = work_dir / f"stage3-call-ternary-{call_ternary_name}.ez"
+            call_ternary_ir = work_dir / f"stage3-call-ternary-{call_ternary_name}.ll"
+            call_ternary_source.write_text(call_ternary_source_text, encoding="utf-8")
+            compile_stage2_sample(f"call-ternary-{call_ternary_name}", call_ternary_source, call_ternary_ir, ["call i32 @meaning()", call_ternary_needle, f"select i1 %cond, i32 {call_ternary_exit_code}, i32 3"])
+            _link_and_run_bootstrap_ir(call_ternary_ir, work_dir / f"stage3-call-ternary-{call_ternary_name}", call_ternary_exit_code, work_dir)
+        stage3_nine_source = work_dir / "stage3-return-nine.ez"
+        stage3_nine_ir = work_dir / "stage3-return-nine.ll"
+        stage3_nine_source.write_text("const main = (): I32 => { return 9; };\n", encoding="utf-8")
+        compile_stage2_sample("return-nine", stage3_nine_source, stage3_nine_ir, ["ret i32 9"])
+        _link_and_run_bootstrap_ir(stage3_nine_ir, work_dir / "stage3-return-nine", 9, work_dir)
+        unsupported_source = work_dir / "stage3-unsupported.ez"
+        unsupported_output = work_dir / "stage3-unsupported.ll"
+        unsupported_source.write_text("const main = (): I32 => { return value; };\n", encoding="utf-8")
+        unsupported = subprocess.run([str(stage2), str(unsupported_source), str(unsupported_output)], text=True, capture_output=True)
+        if unsupported.stdout:
+            print(unsupported.stdout, end="")
+        if unsupported.stderr:
+            print(unsupported.stderr, end="", file=sys.stderr)
+        if unsupported.returncode == 0:
+            raise CliError("stage2 未支持源码不应静默生成默认 IR")
+        print(f"bootstrap stage2: {stage2}")
+        manifest_file = work_dir / "stage1-manifest.txt"
+        repeat_manifest_file = work_dir / "stage1-repeat-manifest.txt"
+        stage2_manifest_file = work_dir / "stage2-manifest.txt"
+        stage2_repeat_manifest_file = work_dir / "stage2-repeat-manifest.txt"
+        stage4_manifest_file = work_dir / "stage4-manifest.txt"
+        stage4_repeat_manifest_file = work_dir / "stage4-repeat-manifest.txt"
+        manifest_text = "\n".join(manifest_lines) + "\n"
+        repeat_manifest_text = "\n".join(repeat_manifest_lines) + "\n"
+        stage2_manifest_text = "\n".join(stage2_manifest_lines) + "\n"
+        stage2_repeat_manifest_text = "\n".join(stage2_repeat_manifest_lines) + "\n"
+        stage4_manifest_text = "\n".join(stage4_manifest_lines) + "\n"
+        stage4_repeat_manifest_text = "\n".join(stage4_repeat_manifest_lines) + "\n"
+        if repeat_manifest_text != manifest_text:
+            raise CliError("stage1 manifest 不稳定")
+        if stage2_repeat_manifest_text != stage2_manifest_text:
+            raise CliError("stage2 manifest 不稳定")
+        if stage4_repeat_manifest_text != stage4_manifest_text:
+            raise CliError("stage4 manifest 不稳定")
+        manifest_file.write_text(manifest_text, encoding="utf-8")
+        repeat_manifest_file.write_text(repeat_manifest_text, encoding="utf-8")
+        stage2_manifest_file.write_text(stage2_manifest_text, encoding="utf-8")
+        stage2_repeat_manifest_file.write_text(stage2_repeat_manifest_text, encoding="utf-8")
+        stage4_manifest_file.write_text(stage4_manifest_text, encoding="utf-8")
+        stage4_repeat_manifest_file.write_text(stage4_repeat_manifest_text, encoding="utf-8")
+        print(f"bootstrap manifest: {manifest_file}")
+        print(f"bootstrap stage2 manifest: {stage2_manifest_file}")
+        print(f"bootstrap stage4 manifest: {stage4_manifest_file}")
+        print("bootstrap check: stage0 -> stage1 ok")
+        print(f"stage1: {stage1}")
+        return 0
+    finally:
+        if cleanup is not None:
+            cleanup.cleanup()
 
 
 def cmd_release(args) -> int:
@@ -818,15 +1850,33 @@ def _discover_sources_from(config: ProjectConfig, entry: Path) -> list[Path]:
 
 
 def _compile_source_plan(config: ProjectConfig, compile_target: str, source_plan: list[Path], base_dir: Path,
-                         target_arch: str | None = None, ensure_entrypoint: bool = False):
+                         target_arch: str | None = None, ensure_entrypoint: bool = False,
+                         plugins: list[LoadedPlugin] | None = None, output: OutputConfig | None = None,
+                         build_context: dict[str, Any] | None = None):
     analyze, compile_source = _load_compiler_modules()
     source = _merge_source_plan(config, source_plan)
+    if plugins is not None and output is not None:
+        source = _run_transformer_hooks(
+            plugins,
+            build_context or _plugin_context(config, output, source_plan),
+            source,
+        )
     analyzer = analyze(
         source,
         base_dir=base_dir,
         compile_target=compile_target,
         allow_top_level_return=ensure_entrypoint,
     )
+    if plugins is not None and output is not None:
+        context = dict(build_context or _plugin_context(config, output, source_plan))
+        context.update(
+            {
+                "stage": "after_analyze",
+                "analysis_error_count": len(analyzer.symbols.errors),
+                "source_count": len(source_plan),
+            }
+        )
+        _run_plugin_hook(plugins, "after_analyze", context)
     if analyzer.symbols.has_errors():
         resolved_errors = _resolve_extern_errors(analyzer.symbols.errors, config, compile_target, base_dir)
         if resolved_errors:
@@ -865,7 +1915,30 @@ def _plugin_context(config: ProjectConfig, output: OutputConfig, source_plan: li
             "sdk": str(output.sdk) if output.sdk is not None else None,
         },
         "sources": [str(path) for path in source_plan],
+        "emit": _make_build_emitter(output.dir),
     }
+
+
+def _make_build_emitter(output_dir: Path):
+    artifact_dir = output_dir / ".ez-artifacts"
+
+    def emit_artifact(*, name: str, content: str | None = None, data: bytes | None = None) -> str:
+        if not isinstance(name, str) or name == "":
+            raise CliError("emit.name 必须是非空字符串")
+        if content is not None and data is not None:
+            raise CliError("emit 不能同时接收 content 和 data")
+        target = (artifact_dir / name).resolve()
+        artifact_root = artifact_dir.resolve()
+        if target != artifact_root and artifact_root not in target.parents:
+            raise CliError(f"emit 产物路径越界: {name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if data is not None:
+            target.write_bytes(data)
+        else:
+            target.write_text(content or "", encoding="utf-8")
+        return str(target)
+
+    return emit_artifact
 
 
 
@@ -936,9 +2009,36 @@ def _run_plugin_hook(plugins: list[LoadedPlugin], hook_name: str, context: dict[
             raise CliError(f"插件 {plugin.config.name} 执行 {hook_name} 失败: {exc}") from exc
 
 
+def _run_transformer_hooks(plugins: list[LoadedPlugin], context: dict[str, Any], source: str) -> str:
+    transformed = source
+    for plugin in plugins:
+        hook = getattr(plugin.module, "transform_source", None)
+        if hook is None:
+            continue
+        if not callable(hook):
+            raise CliError(f"插件 {plugin.config.name} 的 transform_source 不是可调用对象")
+        hook_context = dict(context)
+        hook_context["plugin"] = plugin.config.name
+        hook_context["args"] = list(plugin.config.args)
+        hook_context["stage"] = "transform_source"
+        hook_context["source"] = transformed
+        try:
+            result = hook(hook_context)
+        except Exception as exc:
+            raise CliError(f"插件 {plugin.config.name} 执行 transform_source 失败: {exc}") from exc
+        if result is None:
+            continue
+        if not isinstance(result, str):
+            raise CliError(f"插件 {plugin.config.name} 的 transform_source 必须返回字符串或 None")
+        transformed = result
+    return transformed
+
+
 
 def _compile_project(config: ProjectConfig, compile_target: str, source_plan: list[Path] | None = None,
-                     target_arch: str | None = None, ensure_entrypoint: bool = False):
+                     target_arch: str | None = None, ensure_entrypoint: bool = False,
+                     plugins: list[LoadedPlugin] | None = None, output: OutputConfig | None = None,
+                     build_context: dict[str, Any] | None = None):
     source_plan = source_plan or discover_sources(config)
     base_dir = config.main.parent if config.main is not None else config.root
     return _compile_source_plan(
@@ -948,6 +2048,9 @@ def _compile_project(config: ProjectConfig, compile_target: str, source_plan: li
         base_dir,
         target_arch=target_arch,
         ensure_entrypoint=ensure_entrypoint,
+        plugins=plugins,
+        output=output,
+        build_context=build_context,
     )
 
 
@@ -1048,6 +2151,35 @@ def _emit_object(module, optimize: int, triple: str) -> bytes:
         return machine.emit_object(llvm_module)
     except RuntimeError as exc:
         raise CliError(f"对象文件生成失败: {exc}") from exc
+
+
+def _emit_object_from_ir(ir_text: str, optimize: int, triple: str) -> bytes:
+    loaded_llvm = _load_llvm_binding()
+    if loaded_llvm is None:
+        raise CliError("llvmlite binding 不可用，无法从 LLVM IR 生成对象文件")
+    try:
+        loaded_llvm.initialize_all_targets()
+        loaded_llvm.initialize_all_asmprinters()
+        llvm_module = loaded_llvm.parse_assembly(ir_text)
+        llvm_module.verify()
+        target = loaded_llvm.Target.from_triple(triple)
+        machine = target.create_target_machine(opt=optimize)
+        return machine.emit_object(llvm_module)
+    except RuntimeError as exc:
+        raise CliError(f"LLVM IR 对象文件生成失败: {exc}") from exc
+
+
+def _link_and_run_bootstrap_ir(ir_file: Path, exe_file: Path, expected_rc: int, work_dir: Path):
+    obj_file = ir_file.with_suffix(".o")
+    obj_file.write_bytes(_emit_object_from_ir(ir_file.read_text(encoding="utf-8"), 0, _target_triple(_native_arch(), _native_os())))
+    _link_executable(obj_file, exe_file, [], work_dir, _native_os())
+    completed = subprocess.run([str(exe_file)], text=True, capture_output=True)
+    if completed.stdout:
+        print(completed.stdout, end="")
+    if completed.stderr:
+        print(completed.stderr, end="", file=sys.stderr)
+    if completed.returncode != expected_rc:
+        raise CliError(f"{exe_file.name} 运行结果不匹配: {completed.returncode} != {expected_rc}")
 
 
 def _link_executable(obj_file: Path, exe_file: Path, libs: list[str] | None = None, build_dir: Path | None = None, compile_target: str | None = None):

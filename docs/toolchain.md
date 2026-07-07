@@ -167,8 +167,11 @@ search_paths = ["C:/Program Files/MyLib/lib"]
 
 ### `[deps]`
 声明项目依赖包及其解析方式。EzLang 支持以下三种依赖类型：
+
+> `std`、`ez-web-ui`、`ez-android-ui`、`ez-ios-ui` 是工具链随仓库提供的内置包，源码位于 `packages/`，可直接 `from "std/..."` 或 `from "ez-web-ui"` 导入，不需要在 `[deps]` 中额外声明。
+
 1. **本地路径依赖**：直接指向本地的文件或模块目录。
-   * 用法示例：`std = "./lib/std.ez"`
+   * 用法示例：`utils = "./lib/utils.ez"`
 2. **版本号远端依赖**：指定特定的语义化版本号，将由包管理器从中心仓库下载。
    * 用法示例：`utils = "0.1.0"`
 3. **Workspace 内部依赖**：使用特殊标记，引用同一个 `[workspace]` 下的其他本地包。
@@ -237,7 +240,6 @@ name = "backend"
 args = ["release=true"]
 
 [deps]
-std      = "./lib/std.ez"
 utils    = "0.1.0"
 core-lib = "@workspace"
 ```

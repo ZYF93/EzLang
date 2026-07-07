@@ -128,7 +128,7 @@ fragment EXPONENT: [eE] [+-]? [0-9][0-9_]*;
 // ==================== 语法规则 ====================
 
 // 编译单元
-compilationUnit: (statement | declaration | externDecl)* EOF;
+compilationUnit: (statement | externDecl)* EOF;
 
 // 声明
 declaration:
@@ -421,7 +421,7 @@ markupChild:
 
 // 函数字面量
 functionLiteral:
-    genericParams? '(' paramList? ')' (':' type_)? FAT_ARROW (expression | block);
+    genericParams? '(' paramList? ')' (':' type_)? FAT_ARROW (block | expression);
 
 functionSignature:
     genericParams? '(' paramList? ')' FAT_ARROW type_;
@@ -457,7 +457,7 @@ catchBlock:
 
 // 类 if 表达式
 ifLikeExpr:
-    '(' expression ')' QUESTION (expression | block) (COLON (expression | block))?;
+    '(' expression ')' QUESTION (statement | block | expression) (COLON (statement | block | expression))?;
 
 // 循环表达式
 loopExpr:

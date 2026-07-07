@@ -170,6 +170,25 @@ class TestCodegen:
         assert 'sext i32 42 to i64' in function_ir(ir_text, 'widen')
         assert '_type_assert_load' in function_ir(ir_text, 'unwrap')
 
+    def test_mixed_integer_width_binary_codegen(self):
+        """I64 变量与默认 I32 字面量混合运算时应先提升位宽。"""
+        source = '''
+        const add = (offset: I64): I64 => {
+            return offset + 2;
+        };
+        const mul = (offset: I64): I64 => {
+            return offset * 2;
+        };
+        '''
+
+        module, errors, _ = compile_source(source)
+        assert module is not None
+        assert len(errors) == 0, f'编译错误: {errors}'
+        ir_text = str(module)
+        binding.parse_assembly(ir_text).verify()
+        assert 'sext i32 2 to i64' in function_ir(ir_text, 'add')
+        assert 'sext i32 2 to i64' in function_ir(ir_text, 'mul')
+
     def test_simple_function(self):
         """简单函数代码生成"""
         source = '''
@@ -680,6 +699,73 @@ class TestCodegen:
         assert len(errors) == 0, f'编译错误: {errors}'
         ir_text = str(module)
         assert '_tmp_arr_pages' in ir_text
+
+    def test_dict_struct_index_returns_typed_value(self):
+        """Dict<Str, Struct>[key] 应还原为结构体值，而不是裸 i8*。"""
+        source = '''
+        struct Symbol { name: Str; kind: I32; };
+        const test_dict_struct_index = (): I32 => {
+            let table: Dict<Str, Symbol> = {};
+            table["main"] = Symbol(name = "main", kind = 2);
+            const symbol = table["main"];
+            return symbol.kind;
+        };
+        '''
+        module, errors, _ = compile_source(source)
+        assert module is not None
+        assert len(errors) == 0, f'编译错误: {errors}'
+        binding.parse_assembly(str(module))
+
+    def test_dict_struct_index_can_return_from_function(self):
+        """函数返回 Dict<Str, Struct>[key] 时也必须返回结构体值。"""
+        source = '''
+        from "std/collections" import { dictHas };
+        struct Symbol { name: Str; kind: I32; };
+        const missing = (): Symbol => {
+            return Symbol(name = "", kind = 0);
+        };
+        const find = (table: Dict<Str, Symbol>, name: Str): Symbol => {
+            return dictHas<Str, Symbol>(this = #table, key = name) ? table[name] : missing();
+        };
+        const test_dict_struct_return = (): I32 => {
+            let table: Dict<Str, Symbol> = {};
+            table["main"] = Symbol(name = "main", kind = 2);
+            return find(table = table, name = "main").kind;
+        };
+        '''
+        module, errors, _ = compile_source(source)
+        assert module is not None
+        assert len(errors) == 0, f'编译错误: {errors}'
+        binding.parse_assembly(str(module))
+
+    def test_dict_field_update_inside_loop_escapes_scope(self):
+        """循环内更新结构体里的 Dict 字段后，页表不能指向已恢复的块 Arena。"""
+        source = '''
+        from "std/collections" import { dictHas };
+        struct Symbol { name: Str; kind: I32; };
+        struct SymbolTable { count: I32; items: Dict<Str, Symbol>; };
+        const addSymbol = (table: #SymbolTable, symbol: Symbol): Bool => {
+            const existed = dictHas<Str, Symbol>(this = #table.items, key = symbol.name);
+            table.items[symbol.name] = symbol;
+            table.count = existed ? table.count : table.count + 1;
+            return true;
+        };
+        const test_dict_field_loop_escape = (): I32 => {
+            let table = SymbolTable(count = 0, items = {});
+            let index: I32 = 0;
+            loop {
+                (index >= 2) ? { break; };
+                const symbol = index == 0 ? Symbol(name = "first", kind = 1) : Symbol(name = "second", kind = 2);
+                addSymbol(table = #table, symbol = symbol);
+                index = index + 1;
+            };
+            return table.count;
+        };
+        '''
+        module, errors, _ = compile_source(source)
+        assert module is not None
+        assert len(errors) == 0, f'编译错误: {errors}'
+        binding.parse_assembly(str(module))
 
     def test_match_block(self):
         """match 模式匹配"""
@@ -2003,7 +2089,9 @@ class TestCodegen:
         run_ir = function_ir(ir_text, 'run')
         assert '_flow_arena_saved' in run_ir
         assert '_parallel_env_arena_saved' in run_ir
-        assert run_ir.index('call void @"__ezrt_task_join"') < run_ir.index('call void @"__arena_restore"(i64 %"_flow_arena_saved")')
+        assert run_ir.index('call void @"__ezrt_task_join"') < run_ir.index(
+            'call void @"__arena_restore"({{i8*, i64, i64, i8*}*, i64} %"_flow_arena_saved")'
+        )
 
     def test_flow_parallel_capture_writes_back_to_outer_slot(self):
         """parallel 捕获普通局部变量后，内部赋值应写回外层共享槽。"""
@@ -2402,6 +2490,24 @@ class TestCodegen:
         binding.parse_assembly(ir_text).verify()
         assert 'getelementptr inbounds {i1, %"Node"*}, {i1, %"Node"*}*' in ir_text
         assert 'i32 0, i32 0' in ir_text
+
+    def test_optional_str_assertion_is_not_treated_as_weak_ref(self):
+        """Str? 的 LLVM 形状是 {i1, i8*}，不能被误判成 #I8 后拆成 i8。"""
+        source = '''
+        declare const maybeText: () => Str?;
+        declare const strEqual: (a: Str, b: Str) => Bool;
+        const run = (): Bool => {
+            const text = maybeText();
+            return strEqual(a = text!, b = "ok");
+        };
+        '''
+        module, errors, _ = compile_source(source)
+        assert module is not None
+        assert len(errors) == 0, f'编译错误: {errors}'
+        ir_text = str(module)
+        binding.parse_assembly(ir_text).verify()
+        assert 'call i1 @"strEqual"(i8*' in ir_text
+        assert '_weak_unwrapped' not in ir_text
 
     # ==================== 标准库测试 ====================
 
@@ -4315,6 +4421,9 @@ class TestCodegen:
         assert '%"HttpRequest" = type {i8*, i8*, %"Dict", {i1, %"Blob"}}' in ir_text
         assert 'HttpResponse' in ir_text
         assert 'sret({i1, %"HttpResponse"})' in ir_text
+        assert 'declare i8* @"HttpResponse_text"(%"HttpResponse"* %"this")' in ir_text
+        assert 'call i8* @"HttpResponse_text"(%"HttpResponse"*' in ir_text
+        assert 'HttpResponse_text"({i1, %"HttpResponse"*}*' not in ir_text
         assert 'call i8* @"HttpResponse_text"' in ir_text
 
     def test_stdlib_net_http_target_filter(self):
@@ -4649,8 +4758,9 @@ class TestCodegen:
         assert '@"__arena_buffer" = internal thread_local global i8* null' in ir_text
         assert '@"__arena_capacity" = internal thread_local global i64 0' in ir_text
         assert '@"__arena_cursor" = internal thread_local global i64 0' in ir_text
-        assert 'declare i8* @"realloc"(i8* %".1", i64 %".2")' in ir_text
-        assert 'call i8* @"realloc"' in ir_text
+        assert '@"__arena_current_block" = internal thread_local global {i8*, i64, i64, i8*}* null' in ir_text
+        assert 'declare i8* @"malloc"(i64 %".1")' in ir_text
+        assert 'call i8* @"malloc"' in ir_text
         assert 'call void @"llvm.trap"()' in ir_text
 
     def test_arena_alloc_is_function(self):
@@ -4678,7 +4788,7 @@ class TestCodegen:
         assert module is not None
         assert len(errors) == 0, f'编译错误: {errors}'
         ir_text = str(module)
-        assert 'call i64 @"__arena_save"()' in ir_text
+        assert 'call {{i8*, i64, i64, i8*}*, i64} @"__arena_save"()' in ir_text
         assert 'call void @"__arena_restore"' in ir_text
 
     def test_arena_restore_before_early_return_ir(self):

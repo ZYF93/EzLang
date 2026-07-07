@@ -21,7 +21,8 @@ EzLang 是一门以表达式为中心、采用值语义为主的系统编程语�
 - **Flow 并发运行时**：内置 `flow {}` / `parallel {}` / `race(pl)`，native 与 emcc 目标均支持挂起点语义。
 - **外部 ABI 链接**：`extern "lib" for target` 配合 `declare` 可调用 C/JS/平台库。
 - **统一标准库**：`std/io`、`std/fs`、`std/net/*`、`std/fmt`、`std/collections` 等接口在多目标上保持一致。
-- **完整工具链**：CLI、格式化、LSP、VS Code 插件和项目依赖管理都在仓库内提供。
+- **形状类型验证**：结构体值或对象字面量在形状注解下按字段名校验；普通字典不会被隐式当作固定形状。
+- **完整工具链**：CLI、格式化、LSP、VS Code 插件、Python 构建 hook 配置和项目依赖管理都在仓库内提供。
 
 ## 安装
 
@@ -80,14 +81,16 @@ my-app/
     └── main.ez
 ```
 
-常用命令：
+常用命令（完整说明见 `ez test` 与其他 CLI 文档）：
 
 ```bash
 ez build              # 构建 project.toml 声明的输出目标
 ez run                # 构建并运行当前项目
 ez run src/main.ez    # 直接运行单个 .ez 文件
+ez run path/to/file.ez # 直接运行任意单文件源码
 ez test               # 编译并执行测试
 ez fmt                # 格式化当前目录下的 .ez 文件
+ez bootstrap-status   # 查看 EzLang 自举路线状态
 ez install            # 安装 project.toml 中的依赖
 ```
 
@@ -167,6 +170,7 @@ code --install-extension ezlang-vscode-0.1.0.vsix
 - [标准库 API](docs/stdlib-api.md)：`std/io`、`std/fs`、`std/str`、`std/fmt`、`std/net/*` 等 API 列表。
 - [运行时设计](docs/runtime-design.md)：Arena、Flow ABI、阻塞调用和错误处理。
 - [编译器架构](docs/compiler-architecture.md)：解析、语义分析、LLVM IR 生成和运行时协作。
+- [完全自举路线图](docs/bootstrap-roadmap.md)：从宿主编译器到 EzLang 自举编译器的分阶段计划。
 - [Web UI 包](docs/ez-web-ui.md)：DOM 绑定和 Web UI API。
 - [Android UI 包](docs/ez-android-ui.md)：Android 原生 View 绑定。
 - [iOS UI 包](docs/ez-ios-ui.md)：UIKit 绑定。

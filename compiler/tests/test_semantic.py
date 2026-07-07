@@ -674,15 +674,14 @@ class TestSemantic:
         assert px.type.name == 'I32', f'期望 I32，实际 {px.type}'
 
     def test_struct_field_not_found(self):
-        """结构体访问不存在的字段应警告"""
+        """结构体访问不存在的字段应报错"""
         anal = analyze('''
         struct Point { x: I32; y: I32; };
         const p = Point(x = 1, y = 2);
         const bad = p.z;
         ''')
-        # 应该有关于字段不存在的警告
-        warnings = anal.symbols.warnings
-        assert any('没有字段' in w for w in warnings), f'应有字段不存在警告: {warnings}'
+        errors = anal.symbols.errors
+        assert any("结构体 'Point' 没有字段 'z'" in e for e in errors), f'应有字段不存在错误: {errors}'
 
     def test_struct_type_reference_keeps_fields(self):
         """结构体类型注解不能丢失字段信息"""
@@ -1033,6 +1032,17 @@ class TestSemantic:
         ''')
         assert any("类型 'I32' 没有字段 'v'" in e for e in anal.symbols.errors), anal.symbols.errors
 
+    def test_missing_struct_field_reports_error(self):
+        """结构体缺失字段应进入错误列表，避免后端继续生成非法 IR。"""
+        anal = analyze('''
+        struct AnalyzeResult { errorCount: I32; };
+        const main = (): Bool => {
+            const result = AnalyzeResult(errorCount = 1);
+            return result.firstErrorMessage == "invalid declaration";
+        };
+        ''')
+        assert any("结构体 'AnalyzeResult' 没有字段 'firstErrorMessage'" in e for e in anal.symbols.errors), anal.symbols.errors
+
     def test_generic_struct_explicit_args_instantiate_fields(self):
         """显式泛型结构体实参应替换字段类型。"""
         anal = analyze('''
@@ -1127,6 +1137,17 @@ class TestSemantic:
         ''')
         assert not anal.symbols.errors, f'不应产生语义错误: {anal.symbols.errors}'
         assert not anal.symbols.warnings, f'不应产生语义警告: {anal.symbols.warnings}'
+
+    def test_optional_unwrap_rejects_non_optional_condition_typo(self):
+        """缺少外层括号的 cond ? { ... } 不应被当成非可选值解包后静默误编译。"""
+        anal = analyze('''
+        const tokenIdentifier: I32 = 1;
+        const classify = (code: I32): I32 => {
+            code == 40 ? { return tokenIdentifier; };
+            return 0;
+        };
+        ''')
+        assert any("只能对可选类型或弱引用使用 '?'" in e for e in anal.symbols.errors), anal.symbols.errors
 
     def test_optional_method_call_returns_optional_result_type(self):
         """opt?.method() 应返回方法返回值类型的可选值。"""

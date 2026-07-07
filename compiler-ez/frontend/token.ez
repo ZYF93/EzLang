@@ -1,0 +1,36 @@
+// EzLang 自举前端：Token 定义
+
+export const tokenEof: I32 = 0;
+export const tokenIdentifier: I32 = 1;
+export const tokenTypeIdentifier: I32 = 2;
+export const tokenInteger: I32 = 3;
+export const tokenString: I32 = 4;
+export const tokenKeyword: I32 = 5;
+export const tokenSymbol: I32 = 6;
+export const tokenUnknown: I32 = 7;
+
+export struct SourceSpan {
+    start: I64;
+    end: I64;
+    line: I64;
+    column: I64;
+};
+
+export struct Token {
+    kind: I32;
+    text: Str;
+    span: SourceSpan;
+};
+
+export const makeSpan = (start: I64, end: I64, line: I64, column: I64): SourceSpan => {
+    return SourceSpan(start = start, end = end, line = line, column = column);
+};
+
+export const makeToken = (kind: I32, text: Str, span: SourceSpan): Token => {
+    return Token(kind = kind, text = text, span = span);
+};
+
+export const eofToken = (offset: I64, line: I64, column: I64): Token => {
+    const span = makeSpan(start = offset, end = offset, line = line, column = column);
+    return makeToken(kind = tokenEof, text = "", span = span);
+};

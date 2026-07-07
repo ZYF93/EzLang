@@ -1,0 +1,28 @@
+// EzLang 自举前端：最小 AST 数据结构
+
+from "./token.ez" import { SourceSpan };
+
+export const astModule: I32 = 1;
+export const astImportDecl: I32 = 2;
+export const astStructDecl: I32 = 3;
+export const astConstDecl: I32 = 4;
+export const astLetDecl: I32 = 5;
+export const astFunctionExpr: I32 = 6;
+export const astReturnStmt: I32 = 7;
+export const astExprStmt: I32 = 8;
+export const astNameExpr: I32 = 9;
+export const astLiteralExpr: I32 = 10;
+export const astCallExpr: I32 = 11;
+export const astTypeDecl: I32 = 12;
+export const astDeclareDecl: I32 = 13;
+export const astExternDecl: I32 = 14;
+
+export struct AstNode {
+    kind: I32;
+    name: Str;
+    span: SourceSpan;
+};
+
+export const makeAstNode = (kind: I32, name: Str, span: SourceSpan): AstNode => {
+    return AstNode(kind = kind, name = name, span = span);
+};

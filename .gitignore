@@ -167,3 +167,7 @@ pip-delete-this-directory.txt
 
 .ez
 articles
+
+!compiler-ez/dist
+
+.tmp-*.ez

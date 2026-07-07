@@ -188,7 +188,9 @@ Optional exported functions:
 
 Declares dependencies and their resolution strategy.
 
-1. **Local path dependency**: points directly to a local file or module directory, for example `std = "./lib/std.ez"`.
+> `std`, `ez-web-ui`, `ez-android-ui`, and `ez-ios-ui` are built-in packages shipped with the toolchain under `packages/`. They can be imported directly with `from "std/..."` or `from "ez-web-ui"` and do not need explicit `[deps]` entries.
+
+1. **Local path dependency**: points directly to a local file or module directory, for example `utils = "./lib/utils.ez"`.
 2. **Remote version dependency**: names a semantic version fetched from a registry, for example `utils = "0.1.0"`.
 3. **Workspace dependency**: uses the special marker `@workspace` to refer to another local package in the same `[workspace]`, for example `packageA = "@workspace"`.
 
@@ -255,7 +257,6 @@ name = "backend"
 args = ["release=true"]
 
 [deps]
-std      = "./lib/std.ez"
 utils    = "0.1.0"
 core-lib = "@workspace"
 ```

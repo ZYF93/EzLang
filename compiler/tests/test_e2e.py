@@ -3781,7 +3781,7 @@ def test_e2e_runtime_design_docs_match_arena_and_flow_runtime():
     assert "初始为 `null`" in docs
     assert "首次容量从 1MB 起步" in docs
     assert "默认 1MB 缓冲区" not in docs
-    for marker in ['storage_class = \'thread_local\'', "realloc", "1048576"]:
+    for marker in ['storage_class = \'thread_local\'', "malloc", "__arena_current_block", "1048576"]:
         assert marker in codegen
     for hook in ["__ezrt_flow_enter", "__ezrt_flow_exit", "__ezrt_sleep", "__ezrt_race_i32", "__ezrt_task_start_i32", "__ezrt_task_join_i32"]:
         assert hook in docs

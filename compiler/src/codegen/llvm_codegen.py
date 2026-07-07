@@ -3,6 +3,7 @@
 from typing import Optional
 from pathlib import Path
 import re
+import sys
 from antlr4 import CommonTokenStream, InputStream, Token
 from llvmlite import ir
 from parser.EzLangLexer import EzLangLexer
@@ -37,6 +38,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         self._ptr_unsigned: dict[int, bool] = {}
         self._value_unsigned: dict[int, bool] = {}
         self._struct_field_unsigned: dict[str, list[bool]] = {}
+        self._struct_field_dict_item_types: dict[str, dict[str, tuple[ir.Type, ir.Type]]] = {}
         self._list_elem_unsigned: dict[int, bool] = {}
         self.loop_exit_blocks: list[ir.Block] = []
         self.loop_continue_blocks: list[ir.Block] = []
@@ -91,6 +93,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         self._type_width_cache: dict[str, int] = {}
         self._type_align_cache: dict[str, int] = {}
         self._zero_constant_cache: dict[str, ir.Constant] = {}
+        self._weak_ref_type_ids: set[int] = set()
         self._type_ids: dict[str, int] = {}
         self._runtime_required = False
         self._race_branch_counter = 0
@@ -322,6 +325,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         self.structs['Dict'] = dict_type
         self.struct_fields['Dict'] = ['key_pages', 'value_pages', 'count', 'capacity', 'page_count']
         self._struct_field_type_names['Dict'] = ['Ptr', 'Ptr', 'I32', 'I32', 'I32']
+        self._struct_field_dict_item_types['Dict'] = {}
         self._define_error_to_string()
         self._define_blob_methods()
 
@@ -816,94 +820,139 @@ class LLVMCodeGenerator(EzLangVisitor):
         arena_cursor.linkage = 'internal'
         arena_cursor.storage_class = 'thread_local'
 
-        realloc_type = ir.FunctionType(i8_ptr, [i8_ptr, i64])
-        realloc_fn = ir.Function(self.module, realloc_type, 'realloc')
+        malloc_type = ir.FunctionType(i8_ptr, [i64])
+        malloc_fn = ir.Function(self.module, malloc_type, 'malloc')
         trap_fn = ir.Function(self.module, ir.FunctionType(void, []), 'llvm.trap')
+
+        arena_block_type = ir.LiteralStructType([i8_ptr, i64, i64, i8_ptr])
+        arena_block_ptr = ir.PointerType(arena_block_type)
+        arena_current = ir.GlobalVariable(self.module, arena_block_ptr, '__arena_current_block')
+        arena_current.initializer = ir.Constant(arena_block_ptr, None)
+        arena_current.linkage = 'internal'
+        arena_current.storage_class = 'thread_local'
 
         # __arena_alloc(size: i64, align: i64) -> i8*
         func_type = ir.FunctionType(i8_ptr, [i64, i64])
         arena_alloc = ir.Function(self.module, func_type, '__arena_alloc')
         entry = arena_alloc.append_basic_block('entry')
-        grow_check = arena_alloc.append_basic_block('grow_check')
+        have_block = arena_alloc.append_basic_block('have_block')
+        use_block = arena_alloc.append_basic_block('use_block')
+        new_block = arena_alloc.append_basic_block('new_block')
         grow_loop = arena_alloc.append_basic_block('grow_loop')
-        grow_done = arena_alloc.append_basic_block('grow_done')
+        allocate_block = arena_alloc.append_basic_block('allocate_block')
         oom = arena_alloc.append_basic_block('oom')
-        ok = arena_alloc.append_basic_block('ok')
         builder = ir.IRBuilder(entry)
         size = arena_alloc.args[0]
         align = arena_alloc.args[1]
 
-        # 加载当前游标并对齐: aligned = (cursor + align - 1) & ~(align - 1)
-        cursor = builder.load(arena_cursor, name='cursor')
+        current_block = builder.load(arena_current, name='arena_current')
+        has_block = builder.icmp_unsigned('!=', current_block, ir.Constant(arena_block_ptr, None), name='arena_has_block')
+        builder.cbranch(has_block, have_block, new_block)
+
+        builder.position_at_start(have_block)
+        capacity_ptr = builder.gep(current_block, [ir.Constant(i32, 0), ir.Constant(i32, 1)], inbounds=True)
+        used_ptr = builder.gep(current_block, [ir.Constant(i32, 0), ir.Constant(i32, 2)], inbounds=True)
+        used = builder.load(used_ptr, name='arena_used')
+        block_capacity = builder.load(capacity_ptr, name='arena_block_capacity')
         align_minus_1 = builder.sub(align, ir.Constant(i64, 1))
-        misaligned = builder.add(cursor, align_minus_1)
+        misaligned = builder.add(used, align_minus_1)
         mask = builder.xor(align_minus_1, ir.Constant(i64, -1))
         aligned = builder.and_(misaligned, mask)
-        # 新游标位置
         next_pos = builder.add(aligned, size)
-        capacity = builder.load(arena_capacity, name='arena_capacity')
-        existing_buf = builder.load(arena_buf, name='arena_buffer_existing')
-        fits = builder.icmp_unsigned('<=', next_pos, capacity, name='arena_fits')
-        builder.cbranch(fits, ok, grow_check)
+        fits = builder.icmp_unsigned('<=', next_pos, block_capacity, name='arena_fits')
+        builder.cbranch(fits, use_block, new_block)
 
-        # 容量不足时按 2 倍增长，至少扩到当前需求；realloc 失败时 trap。
-        builder.position_at_start(grow_check)
+        builder.position_at_start(use_block)
+        data_ptr = builder.gep(current_block, [ir.Constant(i32, 0), ir.Constant(i32, 0)], inbounds=True)
+        data = builder.load(data_ptr, name='arena_block_data')
+        builder.store(next_pos, used_ptr)
+        builder.store(next_pos, arena_cursor)
+        result = builder.gep(data, [aligned], name='arena_ptr')
+        builder.ret(result)
+
+        # 扩容时分配新块并挂到链表头，旧块不移动，避免已保存指针悬空。
+        builder.position_at_start(new_block)
+        requested = builder.add(size, align, name='arena_requested')
         old_capacity = builder.load(arena_capacity, name='old_arena_capacity')
         has_capacity = builder.icmp_unsigned('>', old_capacity, ir.Constant(i64, 0), name='arena_has_capacity')
         initial_capacity = builder.select(has_capacity, old_capacity, ir.Constant(i64, 1048576), name='arena_initial_capacity')
-        enough_initial = builder.icmp_unsigned('>=', initial_capacity, next_pos, name='arena_initial_enough')
-        builder.cbranch(enough_initial, grow_done, grow_loop)
+        enough_initial = builder.icmp_unsigned('>=', initial_capacity, requested, name='arena_initial_enough')
+        builder.cbranch(enough_initial, allocate_block, grow_loop)
 
         builder.position_at_start(grow_loop)
         current_capacity = builder.phi(i64, name='arena_grow_capacity')
-        current_capacity.add_incoming(initial_capacity, grow_check)
+        current_capacity.add_incoming(initial_capacity, new_block)
         doubled_capacity = builder.shl(current_capacity, ir.Constant(i64, 1), name='arena_doubled_capacity')
         overflowed = builder.icmp_unsigned('<', doubled_capacity, current_capacity, name='arena_capacity_overflow')
-        next_capacity = builder.select(overflowed, next_pos, doubled_capacity, name='arena_next_capacity')
-        enough_next = builder.icmp_unsigned('>=', next_capacity, next_pos, name='arena_next_enough')
+        next_capacity = builder.select(overflowed, requested, doubled_capacity, name='arena_next_capacity')
+        enough_next = builder.icmp_unsigned('>=', next_capacity, requested, name='arena_next_enough')
         current_capacity.add_incoming(next_capacity, grow_loop)
-        builder.cbranch(enough_next, grow_done, grow_loop)
+        builder.cbranch(enough_next, allocate_block, grow_loop)
 
-        builder.position_at_start(grow_done)
+        builder.position_at_start(allocate_block)
         target_capacity = builder.phi(i64, name='arena_target_capacity')
-        target_capacity.add_incoming(initial_capacity, grow_check)
+        target_capacity.add_incoming(initial_capacity, new_block)
         target_capacity.add_incoming(next_capacity, grow_loop)
-        old_buf = builder.load(arena_buf, name='old_arena_buffer')
-        new_buf = builder.call(realloc_fn, [old_buf, target_capacity], name='new_arena_buffer')
-        realloc_ok = builder.icmp_unsigned('!=', new_buf, ir.Constant(i8_ptr, None), name='arena_realloc_ok')
-        builder.cbranch(realloc_ok, ok, oom)
+        raw_block = builder.call(malloc_fn, [ir.Constant(i64, self._type_width(arena_block_type))], name='new_arena_block_raw')
+        block_ok = builder.icmp_unsigned('!=', raw_block, ir.Constant(i8_ptr, None), name='arena_block_ok')
+        alloc_data_bb = arena_alloc.append_basic_block('alloc_data')
+        builder.cbranch(block_ok, alloc_data_bb, oom)
+
+        builder.position_at_start(alloc_data_bb)
+        new_block_ptr = builder.bitcast(raw_block, arena_block_ptr, name='new_arena_block')
+        new_data = builder.call(malloc_fn, [target_capacity], name='new_arena_data')
+        data_ok = builder.icmp_unsigned('!=', new_data, ir.Constant(i8_ptr, None), name='arena_data_ok')
+        init_block_bb = arena_alloc.append_basic_block('init_block')
+        builder.cbranch(data_ok, init_block_bb, oom)
+
+        builder.position_at_start(init_block_bb)
+        old_current = builder.load(arena_current, name='old_arena_current')
+        builder.store(new_data, builder.gep(new_block_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 0)], inbounds=True))
+        builder.store(target_capacity, builder.gep(new_block_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 1)], inbounds=True))
+        builder.store(requested, builder.gep(new_block_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 2)], inbounds=True))
+        old_current_i8 = builder.bitcast(old_current, i8_ptr, name='old_arena_current_i8')
+        builder.store(old_current_i8, builder.gep(new_block_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 3)], inbounds=True))
+        builder.store(new_block_ptr, arena_current)
+        builder.store(new_data, arena_buf)
+        builder.store(target_capacity, arena_capacity)
+        builder.store(requested, arena_cursor)
+        builder.ret(new_data)
 
         builder.position_at_start(oom)
         builder.call(trap_fn, [])
         builder.unreachable()
 
-        builder.position_at_start(ok)
-        active_buf = builder.phi(i8_ptr, name='arena_active_buffer')
-        active_buf.add_incoming(existing_buf, entry)
-        active_buf.add_incoming(new_buf, grow_done)
-        active_capacity = builder.phi(i64, name='arena_active_capacity')
-        active_capacity.add_incoming(capacity, entry)
-        active_capacity.add_incoming(target_capacity, grow_done)
-        builder.store(active_buf, arena_buf)
-        builder.store(active_capacity, arena_capacity)
-        builder.store(next_pos, arena_cursor)
-        # 返回缓冲区中偏移后的指针。
-        result = builder.gep(active_buf, [aligned], name='arena_ptr')
-        builder.ret(result)
-
         # 保存/恢复游标函数（作用域管理用）
-        save_type = ir.FunctionType(i64, [])
+        save_type = ir.FunctionType(ir.LiteralStructType([arena_block_ptr, i64]), [])
         save_fn = ir.Function(self.module, save_type, '__arena_save')
         save_entry = save_fn.append_basic_block('entry')
         save_builder = ir.IRBuilder(save_entry)
-        saved = save_builder.load(arena_cursor)
+        saved = ir.Constant(save_type.return_type, ir.Undefined)
+        saved = save_builder.insert_value(saved, save_builder.load(arena_current), 0)
+        saved = save_builder.insert_value(saved, save_builder.load(arena_cursor), 1)
         save_builder.ret(saved)
 
-        restore_type = ir.FunctionType(ir.VoidType(), [i64])
+        restore_type = ir.FunctionType(ir.VoidType(), [save_type.return_type])
         restore_fn = ir.Function(self.module, restore_type, '__arena_restore')
         restore_entry = restore_fn.append_basic_block('entry')
         restore_builder = ir.IRBuilder(restore_entry)
-        restore_builder.store(restore_fn.args[0], arena_cursor)
+        restored_block = restore_builder.extract_value(restore_fn.args[0], 0, name='arena_restored_block')
+        restored_cursor = restore_builder.extract_value(restore_fn.args[0], 1, name='arena_restored_cursor')
+        restore_builder.store(restored_block, arena_current)
+        restore_builder.store(restored_cursor, arena_cursor)
+        restored_has_block = restore_builder.icmp_unsigned('!=', restored_block, ir.Constant(arena_block_ptr, None), name='arena_restore_has_block')
+        restore_data_bb = restore_fn.append_basic_block('restore_data')
+        restore_done_bb = restore_fn.append_basic_block('restore_done')
+        restore_builder.cbranch(restored_has_block, restore_data_bb, restore_done_bb)
+        restore_builder.position_at_start(restore_data_bb)
+        restore_data = restore_builder.load(restore_builder.gep(restored_block, [ir.Constant(i32, 0), ir.Constant(i32, 0)], inbounds=True), name='arena_restored_data')
+        restore_capacity = restore_builder.load(restore_builder.gep(restored_block, [ir.Constant(i32, 0), ir.Constant(i32, 1)], inbounds=True), name='arena_restored_capacity')
+        restore_used_ptr = restore_builder.gep(restored_block, [ir.Constant(i32, 0), ir.Constant(i32, 2)], inbounds=True)
+        restore_builder.store(restored_cursor, restore_used_ptr)
+        restore_builder.store(restore_data, arena_buf)
+        restore_builder.store(restore_capacity, arena_capacity)
+        restore_builder.branch(restore_done_bb)
+        restore_builder.position_at_start(restore_done_bb)
         restore_builder.ret_void()
 
         # 存储引用供其他方法使用
@@ -1016,9 +1065,14 @@ class LLVMCodeGenerator(EzLangVisitor):
     def _is_optional_type(t: ir.Type) -> bool:
         return isinstance(t, ir.LiteralStructType) and len(t.elements) == 2 and t.elements[0] == ir.IntType(1)
 
-    @staticmethod
-    def _is_weak_ref_type(t: ir.Type) -> bool:
+    def _mark_weak_ref_type(self, t: ir.Type) -> ir.Type:
+        self._weak_ref_type_ids.add(id(t))
+        return t
+
+    def _is_weak_ref_type(self, t: ir.Type) -> bool:
         return (
+            id(t) in self._weak_ref_type_ids
+            and
             isinstance(t, ir.LiteralStructType)
             and len(t.elements) == 2
             and t.elements[0] == ir.IntType(1)
@@ -1066,10 +1120,34 @@ class LLVMCodeGenerator(EzLangVisitor):
             return self._copy_list_value(val, name=name)
         if pointee == self.structs.get('Dict'):
             return self._copy_dict_value(val, name=name)
-        value = self.builder.load(val)
-        ptr = self._arena_allocate(value.type, name=name)
-        self.builder.store(value, ptr)
-        return ptr
+        return self._copy_struct_value(val, name=name)
+
+    def _copy_struct_value(self, src_ptr: ir.Value, name: str = "") -> ir.Value:
+        """深拷贝结构体值，确保嵌套 List/Dict 字段有独立分页存储。"""
+        struct_type = src_ptr.type.pointee
+        value = self.builder.load(src_ptr)
+        dst_ptr = self._arena_allocate(struct_type, name=name)
+        self.builder.store(value, dst_ptr)
+        if not isinstance(struct_type, (ir.IdentifiedStructType, ir.LiteralStructType)) or struct_type.is_opaque:
+            return dst_ptr
+        for index, field_type in enumerate(struct_type.elements):
+            should_deep_copy = (
+                self._is_list_type(field_type)
+                or field_type == self.structs.get('Dict')
+                or isinstance(field_type, (ir.IdentifiedStructType, ir.LiteralStructType))
+            )
+            if not should_deep_copy:
+                continue
+            src_field = self.builder.gep(src_ptr, [ir.Constant(ir.IntType(32), 0), ir.Constant(ir.IntType(32), index)], inbounds=True)
+            dst_field = self.builder.gep(dst_ptr, [ir.Constant(ir.IntType(32), 0), ir.Constant(ir.IntType(32), index)], inbounds=True)
+            copied = self._copy_aggregate_value(src_field, name=f'{name}_field' if name else '_struct_field_copy')
+            self.builder.store(self.builder.load(copied), dst_field)
+            if field_type == self.structs.get('Dict'):
+                key_type, value_type = self._dict_item_types_for_value(src_field)
+                self._mark_dict_item_types(dst_field, key_type, value_type)
+            if self._is_list_type(field_type):
+                self._mark_list_elem_unsigned(dst_field, self._list_type_is_unsigned(src_field.type))
+        return dst_ptr
 
     def _copy_list_value(self, src_ptr: ir.Value, name: str = "") -> ir.Value:
         """复制 List/数组分页存储，避免两个变量共享元素页。"""
@@ -1136,19 +1214,26 @@ class LLVMCodeGenerator(EzLangVisitor):
         self._mark_dict_item_types(dst_ptr, key_type, value_type)
         return dst_ptr
 
-    def _bind_function_param(self, name: str, param_type: ir.Type, arg: ir.Value, *, this_ref: bool = False):
+    def _bind_function_param(self, name: str, param_type: ir.Type, arg: ir.Value, *, this_ref: bool = False,
+                             dict_item_types: tuple[ir.Type, ir.Type] | None = None):
         """把函数参数绑定到局部符号；this 聚合参数保留引用语义。"""
         if this_ref and isinstance(param_type, ir.PointerType) and isinstance(param_type.pointee, (ir.LiteralStructType, ir.IdentifiedStructType)):
             self.locals[name] = arg
+            if dict_item_types is not None:
+                self._mark_dict_item_types(arg, dict_item_types[0], dict_item_types[1])
             return arg
         alloca = self.builder.alloca(param_type, name=name)
         if self._is_closure_type(param_type):
             self._retain_closure_value(arg)
             self._owned_closure_local_names.add(name)
         self.builder.store(arg, alloca)
+        if dict_item_types is not None:
+            self._mark_dict_item_types(alloca, dict_item_types[0], dict_item_types[1])
         if isinstance(param_type, (ir.LiteralStructType, ir.IdentifiedStructType)):
             copied = self._copy_aggregate_value(alloca, name=name)
             self.locals[name] = copied
+            if dict_item_types is not None:
+                self._mark_dict_item_types(copied, dict_item_types[0], dict_item_types[1])
             return copied
         self.locals[name] = alloca
         return alloca
@@ -1685,6 +1770,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         field_types: list[ir.Type] = []
         field_unsigned: list[bool] = []
         field_type_names: list[str] = []
+        field_dict_item_types: dict[str, tuple[ir.Type, ir.Type]] = {}
         defaults: dict[str, object] = {}
         methods: list[tuple[str, object, object]] = []
 
@@ -1698,6 +1784,9 @@ class LLVMCodeGenerator(EzLangVisitor):
                     field_names.append(fname)
                     field_types.append(ftype)
                     field_type_names.append(self._type_ctx_name_with_map(field_ctx.type_(), type_map, unsigned_map, type_name_map))
+                    dict_item_types = self._dict_types_from_type_ctx_with_map(field_ctx.type_(), type_map)
+                    if dict_item_types is not None:
+                        field_dict_item_types[fname] = dict_item_types
                     if self._type_ctx_is_generic_name(field_ctx.type_(), unsigned_map):
                         field_unsigned.append(unsigned_map.get(field_ctx.type_().baseType().TYPE_IDENTIFIER().getText(), False))
                     else:
@@ -1720,6 +1809,9 @@ class LLVMCodeGenerator(EzLangVisitor):
                             field_unsigned.append(base_unsigned[bf_idx] if bf_idx < len(base_unsigned) else False)
                             base_type_names = self._struct_field_type_names.get(spread_name, [])
                             field_type_names.append(base_type_names[bf_idx] if bf_idx < len(base_type_names) else self._type_name_from_ir_type(base_type.elements[bf_idx]))
+                            base_dict_types = self._struct_field_dict_item_types.get(spread_name, {})
+                            if bf in base_dict_types:
+                                field_dict_item_types[bf] = base_dict_types[bf]
 
                 method_ctx = member_ctx.structMethod()
                 if method_ctx is not None:
@@ -1732,6 +1824,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         self.struct_fields[mono_name] = field_names
         self._struct_field_unsigned[mono_name] = field_unsigned
         self._struct_field_type_names[mono_name] = field_type_names
+        self._struct_field_dict_item_types[mono_name] = field_dict_item_types
         self.struct_defaults[mono_name] = defaults
         if methods:
             self.struct_methods[mono_name] = {}
@@ -1887,6 +1980,25 @@ class LLVMCodeGenerator(EzLangVisitor):
         dtor = destructor if destructor is not None else ir.Constant(dtor_type, None)
         raw_ptr = self.builder.call(self._heap_alloc_fn, [ir.Constant(i64, max(self._type_width(llvm_type), 1)), dtor], name=f'{name}_raw' if name else '')
         return self.builder.bitcast(raw_ptr, ir.PointerType(llvm_type), name=name)
+
+    def _heap_allocate_array(self, elem_type: ir.Type, count: int | ir.Value, name: str = "") -> ir.Value:
+        """在堆上分配元素数组，返回元素指针。"""
+        if self.builder is None:
+            return None
+        i64 = ir.IntType(64)
+        i8_ptr = ir.PointerType(ir.IntType(8))
+        dtor_type = ir.PointerType(ir.FunctionType(ir.VoidType(), [i8_ptr]))
+        elem_size = ir.Constant(i64, max(self._type_width(elem_type), 1))
+        count_value = count if isinstance(count, ir.Value) else ir.Constant(i64, count)
+        if count_value.type != i64:
+            count_value = self._coerce_preserve_unsigned(count_value, i64)
+        size = self.builder.mul(elem_size, count_value, name=f'{name}_bytes' if name else '')
+        raw_ptr = self.builder.call(
+            self._heap_alloc_fn,
+            [size, ir.Constant(dtor_type, None)],
+            name=f'{name}_raw' if name else '',
+        )
+        return self.builder.bitcast(raw_ptr, ir.PointerType(elem_type), name=name)
 
     def _heap_retain_ptr(self, ptr: ir.Value | None) -> None:
         if ptr is None or self.builder is None:
@@ -2084,7 +2196,7 @@ class LLVMCodeGenerator(EzLangVisitor):
 
         # 弱引用类型 #T：运行时表示为 { ok, T* }。
         if isinstance(ctx, P.WeakTypeContext):
-            return ir.LiteralStructType([ir.IntType(1), ir.PointerType(self._map_type(ctx.type_()))])
+            return self._mark_weak_ref_type(ir.LiteralStructType([ir.IntType(1), ir.PointerType(self._map_type(ctx.type_()))]))
 
         # 匿名类型结构：动态键结构按 Dict ABI，普通结构使用字面结构。
         if isinstance(ctx, P.TypeShapeTypeContext):
@@ -3390,16 +3502,6 @@ class LLVMCodeGenerator(EzLangVisitor):
         if not isinstance(index_ctx, EzLangParser.IndexContext):
             return None
 
-        target_name = self._simple_lvalue_name(index_ctx.postfixExpression())
-        storage = self.locals.get(target_name) if target_name else None
-        if storage is None and target_name:
-            storage = self.globals.get(target_name)
-        if storage is None or not isinstance(getattr(storage, 'type', None), ir.PointerType):
-            return None
-        storage_pointee = storage.type.pointee
-        if not isinstance(storage_pointee, ir.IdentifiedStructType) or storage_pointee.name != 'Dict':
-            return None
-
         obj_ptr = self._eval(index_ctx.postfixExpression())
         if obj_ptr is None or not isinstance(getattr(obj_ptr, 'type', None), ir.PointerType):
             return None
@@ -4614,6 +4716,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         field_types = []
         field_unsigned = []
         field_type_names = []
+        field_dict_item_types = {}
 
         defaults = {}
         methods = []
@@ -4629,6 +4732,9 @@ class LLVMCodeGenerator(EzLangVisitor):
                     field_types.append(ftype)
                     field_unsigned.append(self._type_ctx_is_unsigned(field_ctx.type_()))
                     field_type_names.append(self._type_ctx_name(field_ctx.type_()))
+                    dict_item_types = self._dict_types_from_type_ctx(field_ctx.type_())
+                    if dict_item_types is not None:
+                        field_dict_item_types[fname] = dict_item_types
                     # 收集默认值表达式（AST 上下文），实例化时求值
                     if field_ctx.expression() is not None:
                         defaults[fname] = field_ctx.expression()
@@ -4649,6 +4755,9 @@ class LLVMCodeGenerator(EzLangVisitor):
                                     field_unsigned.append(base_unsigned[bf_idx] if bf_idx < len(base_unsigned) else False)
                                     base_type_names = self._struct_field_type_names.get(base_name, [])
                                     field_type_names.append(base_type_names[bf_idx] if bf_idx < len(base_type_names) else self._type_name_from_ir_type(base_struct.elements[bf_idx]))
+                                    base_dict_types = self._struct_field_dict_item_types.get(base_name, {})
+                                    if bf in base_dict_types:
+                                        field_dict_item_types[bf] = base_dict_types[bf]
                 # 方法: methodName = (this: Type, ...) => body
                 method_ctx = member_ctx.structMethod()
                 if method_ctx is not None:
@@ -4666,6 +4775,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         self.struct_fields[name] = field_names
         self._struct_field_unsigned[name] = field_unsigned
         self._struct_field_type_names[name] = field_type_names
+        self._struct_field_dict_item_types[name] = field_dict_item_types
         self.struct_defaults[name] = defaults
         for mname, fn_lit, sig in methods:
             func_name = f"{name}_{mname}"
@@ -4690,10 +4800,7 @@ class LLVMCodeGenerator(EzLangVisitor):
             for index, p in enumerate(params.param()):
                 pname = p.VAR_IDENTIFIER().getText()
                 ptype = self._map_type(p.type_())
-                if self._param_type_uses_reference(ptype, pname, index):
-                    ptype = ir.PointerType(ptype)
-                else:
-                    ptype = self._c_abi_param_type(ptype)
+                ptype = self._c_abi_param_type(ptype)
                 param_types.append(ptype)
                 param_names.append(pname)
                 param_type_ctxs.append(p.type_())
@@ -4757,8 +4864,15 @@ class LLVMCodeGenerator(EzLangVisitor):
             self._function_return_type_ctx_stack.append(fn_lit_ctx.type_())
 
             for i, pn in enumerate(param_names):
-                alloca = self._bind_function_param(pn, param_types[i], func.args[i], this_ref=self._is_reference_param_type(param_types[i], pn, i))
                 param_ctx = params.param()[i] if params is not None else None
+                dict_item_types = self._dict_types_from_type_ctx(param_ctx.type_()) if param_ctx is not None else None
+                alloca = self._bind_function_param(
+                    pn,
+                    param_types[i],
+                    func.args[i],
+                    this_ref=self._is_reference_param_type(param_types[i], pn, i),
+                    dict_item_types=dict_item_types,
+                )
                 self._remember_type_name(pn, param_types[i], param_ctx.type_() if param_ctx is not None else None)
                 if param_ctx is not None:
                     self._mark_unsigned(alloca, self._type_ctx_is_unsigned(param_ctx.type_()))
@@ -4845,8 +4959,15 @@ class LLVMCodeGenerator(EzLangVisitor):
 
         # 参数 alloca
         for i, pn in enumerate(param_names):
-            alloca = self._bind_function_param(pn, param_types[i], func.args[i], this_ref=self._is_reference_param_type(param_types[i], pn, i))
             param_ctx = params.param()[i] if params is not None else None
+            dict_item_types = self._dict_types_from_type_ctx(param_ctx.type_()) if param_ctx is not None else None
+            alloca = self._bind_function_param(
+                pn,
+                param_types[i],
+                func.args[i],
+                this_ref=self._is_reference_param_type(param_types[i], pn, i),
+                dict_item_types=dict_item_types,
+            )
             self._remember_type_name(pn, param_types[i], param_ctx.type_() if param_ctx is not None else None)
             if param_ctx is not None:
                 self._mark_unsigned(alloca, self._type_ctx_is_unsigned(param_ctx.type_()))
@@ -7804,7 +7925,10 @@ class LLVMCodeGenerator(EzLangVisitor):
         if text.startswith('"') and text.endswith('"'):
             ptr = self._make_global_string(decode_string_literal_token(text))
             if isinstance(ptr, ir.GlobalVariable):
-                return ir.Constant(ir.PointerType(ir.IntType(8)), None)
+                return ptr.gep([
+                    ir.Constant(ir.IntType(32), 0),
+                    ir.Constant(ir.IntType(32), 0),
+                ])
             return ptr
         try:
             value = int(text, 0)
@@ -7833,6 +7957,15 @@ class LLVMCodeGenerator(EzLangVisitor):
                 return ir.Constant(target_type, float(text))
             except ValueError:
                 return None
+        if isinstance(target_type, ir.PointerType) and target_type.pointee == ir.IntType(8):
+            if text.startswith('"') and text.endswith('"'):
+                ptr = self._make_global_string(decode_string_literal_token(text))
+                if isinstance(ptr, ir.GlobalVariable):
+                    return ptr.gep([
+                        ir.Constant(ir.IntType(32), 0),
+                        ir.Constant(ir.IntType(32), 0),
+                    ])
+                return ptr
         return None
 
     # 字面量
@@ -8111,7 +8244,7 @@ class LLVMCodeGenerator(EzLangVisitor):
 
         if isinstance(ctx, P.WeakTypeContext):
             inner = self._map_type_with_map(ctx.type_(), type_map, unsigned_map, type_name_map)
-            return ir.LiteralStructType([ir.IntType(1), ir.PointerType(inner)])
+            return self._mark_weak_ref_type(ir.LiteralStructType([ir.IntType(1), ir.PointerType(inner)]))
 
         # List 类型: List<T> → { pages, length, capacity, page_count }
         if isinstance(ctx, P.ListTypeContext):
@@ -8494,6 +8627,8 @@ class LLVMCodeGenerator(EzLangVisitor):
             if fname in field_names and val is not None:
                 idx = field_names.index(fname)
                 field_type = struct_type.elements[idx]
+                if self._is_aggregate_ptr(val) and val.type.pointee == field_type:
+                    val = self.builder.load(val)
                 if val.type != field_type:
                     if isinstance(val.type, ir.IntType) and isinstance(field_type, ir.IntType):
                         val = self._coerce_integer_value(val, field_type)
@@ -8501,6 +8636,8 @@ class LLVMCodeGenerator(EzLangVisitor):
                         val = self.builder.inttoptr(val, field_type)
                     elif isinstance(val.type, ir.PointerType) and isinstance(field_type, ir.IntType):
                         val = self.builder.ptrtoint(val, field_type)
+                    else:
+                        val = self._coerce_value(val, field_type)
                 ptr = self.builder.gep(alloca, [
                     ir.Constant(ir.IntType(32), 0),
                     ir.Constant(ir.IntType(32), idx)
@@ -8648,6 +8785,9 @@ class LLVMCodeGenerator(EzLangVisitor):
                 field_unsigned = self._struct_field_unsigned.get(struct_name, [])
                 self._mark_unsigned(gep, field_unsigned[idx] if idx < len(field_unsigned) else False)
                 field_type = pointee.elements[idx]
+                field_dict_types = self._struct_field_dict_item_types.get(struct_name, {}).get(field_name)
+                if field_dict_types is not None:
+                    self._mark_dict_item_types(gep, field_dict_types[0], field_dict_types[1])
                 if isinstance(field_type, (ir.IdentifiedStructType, ir.LiteralStructType, ir.ArrayType)):
                     return gep
                 value = self._load_with_unsigned(gep, name=field_name)
@@ -8699,7 +8839,13 @@ class LLVMCodeGenerator(EzLangVisitor):
                 values.append(v)
                 elem_unsigned = elem_unsigned or self._is_unsigned_value(v)
 
-        elem_type = values[0].type if values else ir.IntType(32)
+        expected_type = self._expected_expr_type()
+        if values:
+            elem_type = values[0].type
+        elif expected_type is not None and self._is_list_type(expected_type):
+            elem_type = expected_type.elements[0].pointee.pointee
+        else:
+            elem_type = ir.IntType(32)
         count = len(values)
         i64 = ir.IntType(64)
         page_size = 8
@@ -10872,7 +11018,7 @@ class LLVMCodeGenerator(EzLangVisitor):
         return value
 
     def _weak_ref_value(self, ptr: ir.Value | None, pointee_type: ir.Type) -> ir.Value:
-        weak_type = ir.LiteralStructType([ir.IntType(1), ir.PointerType(pointee_type)])
+        weak_type = self._mark_weak_ref_type(ir.LiteralStructType([ir.IntType(1), ir.PointerType(pointee_type)]))
         result = ir.Constant(weak_type, ir.Undefined)
         ok = ptr is not None
         result = self.builder.insert_value(result, ir.Constant(ir.IntType(1), int(ok)), 0)
@@ -11519,8 +11665,11 @@ class LLVMCodeGenerator(EzLangVisitor):
         if value.type == i8_ptr:
             return value
         if self._is_aggregate_ptr(value):
-            return self.builder.bitcast(value, i8_ptr)
-        tmp = self._arena_allocate(value.type, name='_dict_item_ptr')
+            value_copy = self._heap_allocate(value.type.pointee, name='_dict_item_ptr')
+            copied = self._copy_aggregate_value(value, name='_dict_item_tmp')
+            self.builder.store(self.builder.load(copied), value_copy)
+            return self.builder.bitcast(value_copy, i8_ptr)
+        tmp = self._heap_allocate(value.type, name='_dict_item_ptr')
         self.builder.store(value, tmp)
         return self.builder.bitcast(tmp, i8_ptr)
 
@@ -11801,12 +11950,14 @@ class LLVMCodeGenerator(EzLangVisitor):
 
         self.builder.position_at_start(grow_block)
         new_page_count = self.builder.add(page_count, ir.Constant(i32, 1))
-        page_table_slots = self.builder.mul(new_page_count, ir.Constant(i32, 8))
-        page_table_bytes = self.builder.zext(page_table_slots, ir.IntType(64))
-        page_table_raw = self.builder.call(self._arena_alloc, [page_table_bytes, ir.Constant(ir.IntType(64), 8)])
-        new_key_pages = self.builder.bitcast(page_table_raw, i8_ptr_ptr_ptr)
-        page_table_raw = self.builder.call(self._arena_alloc, [page_table_bytes, ir.Constant(ir.IntType(64), 8)])
-        new_value_pages = self.builder.bitcast(page_table_raw, i8_ptr_ptr_ptr)
+        new_key_pages = self.builder.bitcast(
+            self._heap_allocate_array(i8_ptr_ptr, new_page_count, name='_dict_key_pages'),
+            i8_ptr_ptr_ptr,
+        )
+        new_value_pages = self.builder.bitcast(
+            self._heap_allocate_array(i8_ptr_ptr, new_page_count, name='_dict_value_pages'),
+            i8_ptr_ptr_ptr,
+        )
         key_pages_ptr = self.builder.gep(dict_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 0)], inbounds=True)
         value_pages_ptr = self.builder.gep(dict_ptr, [ir.Constant(i32, 0), ir.Constant(i32, 1)], inbounds=True)
         old_key_pages = self.builder.load(key_pages_ptr, name='_old_key_pages')
@@ -11834,15 +11985,8 @@ class LLVMCodeGenerator(EzLangVisitor):
         self.builder.branch(copy_cond)
 
         self.builder.position_at_start(copy_done)
-        page_bytes = ir.Constant(ir.IntType(64), 64)
-        key_page_raw = self.builder.bitcast(
-            self.builder.call(self._arena_alloc, [page_bytes, ir.Constant(ir.IntType(64), 8)]),
-            i8_ptr_ptr
-        )
-        value_page_raw = self.builder.bitcast(
-            self.builder.call(self._arena_alloc, [page_bytes, ir.Constant(ir.IntType(64), 8)]),
-            i8_ptr_ptr
-        )
+        key_page_raw = self._heap_allocate_array(i8_ptr, 8, name='_dict_key_page')
+        value_page_raw = self._heap_allocate_array(i8_ptr, 8, name='_dict_value_page')
         new_page_idx = page_count
         new_k_slot = self.builder.gep(new_key_pages, [new_page_idx], inbounds=True)
         new_v_slot = self.builder.gep(new_value_pages, [new_page_idx], inbounds=True)
@@ -12015,6 +12159,7 @@ class LLVMCodeGenerator(EzLangVisitor):
                 left = self._concat_str_values(left, right)
                 continue
             left, right = self._coerce_float_binary_operands(left, right)
+            left, right = self._coerce_integer_binary_operands(left, right)
             if self._is_float_or_float_vector(left.type):
                 left = self.builder.fsub(left, right) if op == '-' else self.builder.fadd(left, right)
             else:
@@ -12032,6 +12177,7 @@ class LLVMCodeGenerator(EzLangVisitor):
             left, right = self._prepare_vector_binary_operands(left, right)
             unsigned = self._binary_result_unsigned(left, right)
             left, right = self._coerce_float_binary_operands(left, right)
+            left, right = self._coerce_integer_binary_operands(left, right)
             if self._is_float_or_float_vector(left.type):
                 if op == '*': left = self.builder.fmul(left, right)
                 elif op == '/': left = self.builder.fdiv(left, right)
@@ -12069,6 +12215,15 @@ class LLVMCodeGenerator(EzLangVisitor):
             return value
 
         return coerce(left), coerce(right)
+
+    def _coerce_integer_binary_operands(self, left: ir.Value, right: ir.Value) -> tuple[ir.Value, ir.Value]:
+        """把混合整数运算统一到同一位宽，避免 I64 + I32 字面量生成非法 IR。"""
+        if not isinstance(left.type, ir.IntType) or not isinstance(right.type, ir.IntType):
+            return left, right
+        if left.type == right.type:
+            return left, right
+        target_type = left.type if left.type.width >= right.type.width else right.type
+        return self._coerce_preserve_unsigned(left, target_type), self._coerce_preserve_unsigned(right, target_type)
 
     @staticmethod
     def _aggregate_value_type(val: ir.Value) -> ir.Type:
@@ -12560,6 +12715,34 @@ class LLVMCodeGenerator(EzLangVisitor):
             return self._control_flow_dict_literal(ctx.getChild(0))
         return None
 
+    def _block_expression_block(self, ctx):
+        """从表达式包装层中取出块表达式的 block 节点。"""
+        if isinstance(ctx, EzLangParser.BlockExprContext):
+            return ctx.block()
+        if hasattr(ctx, 'getChildCount') and ctx.getChildCount() == 1:
+            return self._block_expression_block(ctx.getChild(0))
+        return None
+
+    def _optional_unwrap_expression(self, ctx):
+        """识别被表达式规则单层层包裹的 `expr?` 节点。"""
+        if isinstance(ctx, EzLangParser.OptionalUnwrapContext):
+            return ctx
+        if hasattr(ctx, 'getChildCount') and ctx.getChildCount() == 1:
+            return self._optional_unwrap_expression(ctx.getChild(0))
+        return None
+
+    def _conditional_block_statement_pair(self, first, second):
+        """兼容 `cond ? { ... };` 被解析成 `cond?; { ... };` 的形状。"""
+        if first is None or second is None:
+            return None
+        first_expr = first.expressionStatement().expression() if first.expressionStatement() is not None else None
+        second_expr = second.expressionStatement().expression() if second.expressionStatement() is not None else None
+        unwrap_ctx = self._optional_unwrap_expression(first_expr)
+        block_ctx = self._block_expression_block(second_expr)
+        if unwrap_ctx is None or block_ctx is None:
+            return None
+        return unwrap_ctx.postfixExpression(), block_ctx
+
     def _eval_control_flow_body(self, ctx):
         literal = self._control_flow_dict_literal(ctx)
         if literal is None:
@@ -12637,6 +12820,24 @@ class LLVMCodeGenerator(EzLangVisitor):
             phi.add_incoming(else_val, else_block)
             return phi
         return then_val or else_val
+
+    def _eval_conditional_block_statement(self, cond_ctx, block_ctx):
+        cond = self._eval(cond_ctx)
+        if cond is None:
+            return None
+        cond = self._truthy_value(cond)
+
+        then_bb = self.builder.append_basic_block(name="if_then")
+        merge_bb = self.builder.append_basic_block(name="if_merge")
+        self.builder.cbranch(cond, then_bb, merge_bb)
+
+        self.builder.position_at_start(then_bb)
+        self._eval(block_ctx)
+        if not self.builder.block.is_terminated:
+            self.builder.branch(merge_bb)
+
+        self.builder.position_at_start(merge_bb)
+        return None
 
     def _short_circuit_eval(self, left, rhs_evaluators, op: str):
         if self.builder is None or not rhs_evaluators:
@@ -12837,12 +13038,26 @@ class LLVMCodeGenerator(EzLangVisitor):
         if self.builder and hasattr(self, '_arena_save'):
             saved_pos = self.builder.call(self._arena_save, [], name='_arena_saved')
             self._arena_scope_stack.append(saved_pos)
-        for stmt in ctx.statement():
+        statements = list(ctx.statement())
+        index = 0
+        while index < len(statements):
+            stmt = statements[index]
+            if index + 1 < len(statements):
+                pair = self._conditional_block_statement_pair(stmt, statements[index + 1])
+                if pair is not None:
+                    self._eval_conditional_block_statement(pair[0], pair[1])
+                    index += 2
+                    if self.builder.block.is_terminated:
+                        if saved_pos is not None and len(self._arena_scope_stack) > arena_depth:
+                            del self._arena_scope_stack[arena_depth:]
+                        return None
+                    continue
             self._eval(stmt)
             if self.builder.block.is_terminated:
                 if saved_pos is not None and len(self._arena_scope_stack) > arena_depth:
                     del self._arena_scope_stack[arena_depth:]
                 return None
+            index += 1
         if saved_pos is not None:
             block_owned = (self._owned_closure_local_names - owned_closure_before) | (self._owned_heap_capture_locals - owned_heap_before)
             self._release_owned_locals(block_owned)
@@ -13149,6 +13364,11 @@ class LLVMCodeGenerator(EzLangVisitor):
         self.builder.position_at_start(merge_bb)
         if else_ctx is None:
             return None
+        if then_val is not None and else_val is not None:
+            if self._is_aggregate_ptr(then_val) and not self._is_aggregate_ptr(else_val) and then_val.type.pointee == else_val.type:
+                then_val = self.builder.load(then_val, name='_if_then_value')
+            if self._is_aggregate_ptr(else_val) and not self._is_aggregate_ptr(then_val) and else_val.type.pointee == then_val.type:
+                else_val = self.builder.load(else_val, name='_if_else_value')
         if then_val and else_val and then_val.type == else_val.type:
             phi = self.builder.phi(then_val.type)
             phi.add_incoming(then_val, then_block)
@@ -13173,6 +13393,10 @@ def compile_source(source: str, module_name: str = "ezlang", compile_target: Opt
     from antlr4 import InputStream, CommonTokenStream
     from parser.EzLangLexer import EzLangLexer
     from parser.EzLangParser import EzLangParser as Parser
+
+    # ANTLR 生成的表达式访问器层级很深；pytest tracing 下默认递归上限会提前触发。
+    if sys.getrecursionlimit() < 20000:
+        sys.setrecursionlimit(20000)
 
     _parse_errors.clear()
     lexer = EzLangLexer(InputStream(source))

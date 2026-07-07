@@ -21,6 +21,19 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "compiler" / "src"))
 
 from cli import ez
+from compiler.tools.bootstrap_template import (
+    decode_main_cli_template,
+    decode_stage3_compiler_ir,
+    encode_ez_string,
+    extract_main_cli_template_source,
+    read_template_source,
+    render_emitter_from_template,
+    replace_main_cli_template,
+    replace_stage3_compiler_ir,
+    stage3_compiler_ir_actual_length,
+    stage3_compiler_ir_declared_length,
+    templates_are_synced,
+)
 
 
 def _ws_header_value(request: bytes, name: str) -> bytes:
@@ -40,6 +53,10 @@ def _ws_handshake_response(request: bytes) -> bytes:
         b"Connection: Upgrade\r\n"
         b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
     )
+
+
+def _many_local_ints_source(count: int = 40, local_keyword: str = "const") -> str:
+    return ez._bootstrap_many_local_ints_source(count=count, local_keyword=local_keyword)
 
 
 def write_project(
@@ -85,6 +102,955 @@ def test_help_and_version(capsys):
     assert ez.main(["--version"]) == 0
     out = capsys.readouterr().out
     assert "ezlang 0.1.0" in out
+
+
+def test_bootstrap_status_reports_roadmap(capsys):
+    assert ez.main(["bootstrap-status", "--project", str(ROOT / "project.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "bootstrap status:" in out
+    assert "roadmap: docs/bootstrap-roadmap.md" in out
+    assert "EzLang 编译器源码" in out
+    assert "EzLang 前端骨架" in out
+
+
+def test_bootstrap_pipeline_exposes_transformer_and_build_emitter_symbols():
+    pipeline_text = (ROOT / "compiler-ez" / "frontend" / "pipeline.ez").read_text(encoding="utf-8")
+
+    for name in [
+        "BuildEmitter",
+        "CompileHooks",
+        "defaultTransformerHook",
+        "emitTextArtifact",
+        "pipelineCompileSourceToIrFileWithHooks",
+        "pipelineCompileFileToIrFileWithHooks",
+    ]:
+        assert f"export const {name}" in pipeline_text or f"export struct {name}" in pipeline_text
+
+
+def test_bootstrap_main_cli_template_roundtrips_and_lengths_match():
+    emitter = ROOT / "compiler-ez" / "frontend" / "emitter.ez"
+    template = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    emitter_text = emitter.read_text(encoding="utf-8")
+    template_text = read_template_source(template)
+    raw_template, _, _ = extract_main_cli_template_source(emitter_text)
+    ir_text = decode_main_cli_template(emitter_text)
+
+    assert encode_ez_string(ir_text) == raw_template
+    assert replace_main_cli_template(emitter_text, ir_text) == emitter_text
+    assert templates_are_synced(emitter_text, template_text)
+    assert render_emitter_from_template(emitter_text, template_text) == emitter_text
+    stage3_ir = decode_stage3_compiler_ir(ir_text)
+    assert replace_stage3_compiler_ir(ir_text, stage3_ir) == ir_text
+    assert stage3_compiler_ir_declared_length(ir_text) == stage3_compiler_ir_actual_length(ir_text)
+    assert "@.needle.duplicate.main" in ir_text
+    assert "duplicate_main" in ir_text
+    assert "@.needle.duplicate.main" in stage3_ir
+    assert "duplicate_main" in stage3_ir
+
+
+def test_bootstrap_template_compilers_scan_dynamic_local_calls(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = ez._bootstrap_many_local_calls_source(target_first=False)
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "define i32 @finalCall()" in ir_text
+        assert "call i32 @finalCall()" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
+
+
+def test_bootstrap_template_compilers_scan_dynamic_local_let_calls(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = ez._bootstrap_many_local_calls_source(local_keyword="let")
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "define i32 @finalCall()" in ir_text
+        assert "call i32 @finalCall()" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
+
+
+def test_bootstrap_template_compilers_scan_dynamic_local_integer_returns(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_cases = [
+        ("const", _many_local_ints_source()),
+        ("let", _many_local_ints_source(local_keyword="let")),
+        ("prefix", "const main = (): I32 => { const slot4 = 4; const slot40 = 40; return slot40; };\n"),
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+
+        for case_name, source_text in source_cases:
+            source_file = tmp_path / f"{compiler_name}-{case_name}.ez"
+            output_ir = tmp_path / f"{compiler_name}-{case_name}-out.ll"
+            source_file.write_text(source_text, encoding="utf-8")
+
+            compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+            assert compiled.returncode == 0, compiled.stderr
+            ir_text = output_ir.read_text(encoding="utf-8")
+            assert "ret i32 40" in ir_text
+            ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-{case_name}-out", 40, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_local_logical_ternary(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n"
+    needles = [
+        "icmp sge i32 70, 65",
+        "icmp sle i32 70, 90",
+        "and i1 %leftCond, %rightCond",
+        "select i1 %cond, i32 2, i32 1",
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_call_logical(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = "const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n"
+    needles = [
+        "define i32 @isAlpha()",
+        "define i32 @isDigit()",
+        "call i32 @isAlpha()",
+        "call i32 @isDigit()",
+        "or i1 %leftCond, %rightCond",
+        "zext i1 %cond to i32",
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 1, tmp_path)
+
+
+def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
+    assert ez.main(["bootstrap-check", "--work-dir", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "EzLang bootstrap frontend smoke" in out
+    assert "bootstrap sample: return-seven ok" in out
+    assert "bootstrap sample: local-consts ok" in out
+    assert "bootstrap sample: local-ints ok" in out
+    assert "bootstrap sample: local-ints-sub ok" in out
+    assert "bootstrap sample: local-ints-mul ok" in out
+    assert "bootstrap sample: local-ints-div ok" in out
+    assert "bootstrap sample: local-ints-ternary ok" in out
+    assert "bootstrap sample: local-ints-ternary-eq ok" in out
+    assert "bootstrap sample: local-ints-ternary-ne ok" in out
+    assert "bootstrap sample: local-ints-ternary-lt ok" in out
+    assert "bootstrap sample: local-ints-ternary-le ok" in out
+    assert "bootstrap sample: local-ints-ternary-gt ok" in out
+    assert "bootstrap sample: local-logical-ternary ok" in out
+    assert "bootstrap sample: call-logical ok" in out
+    assert "bootstrap sample: local-int-copy ok" in out
+    assert "bootstrap sample: local-int-expression-copy ok" in out
+    assert "bootstrap sample: local-int-expression-sub-copy ok" in out
+    assert "bootstrap sample: local-int-expression-mul-copy ok" in out
+    assert "bootstrap sample: local-int-expression-div-copy ok" in out
+    assert "bootstrap sample: local-two-int-expression-copy ok" in out
+    assert "bootstrap sample: local-two-int-expression-sub-copy ok" in out
+    assert "bootstrap sample: local-two-int-expression-mul-copy ok" in out
+    assert "bootstrap sample: local-two-int-expression-div-copy ok" in out
+    assert "bootstrap sample: local-right-int ok" in out
+    assert "bootstrap sample: local-expressions ok" in out
+    assert "bootstrap sample: local-expression-copy ok" in out
+    assert "bootstrap sample: local-expression-assign-copy ok" in out
+    assert "bootstrap sample: local-expression-binary ok" in out
+    assert "bootstrap sample: local-right-expression-binary ok" in out
+    assert "bootstrap sample: local-expression-ternary ok" in out
+    assert "bootstrap sample: local-right-expression-ternary ok" in out
+    assert "bootstrap sample: local-reassign ok" in out
+    assert "bootstrap sample: binary-add ok" in out
+    assert "bootstrap sample: precedence ok" in out
+    assert "bootstrap sample: ternary-ge ok" in out
+    assert "bootstrap sample: local-token-kind ok" in out
+    assert "bootstrap sample: local-node-name ok" in out
+    assert "bootstrap sample: string-ternary ok" in out
+    assert "bootstrap sample: local-string ok" in out
+    assert "bootstrap sample: local-strings ok" in out
+    assert "bootstrap sample: string-escape ok" in out
+    assert "bootstrap sample: string-newline ok" in out
+    assert "bootstrap sample: call ok" in out
+    assert "bootstrap sample: local-calls ok" in out
+    assert "bootstrap sample: local-call-copy ok" in out
+    assert "bootstrap sample: local-call-assign-copy ok" in out
+    assert "bootstrap sample: local-call-copy-binary ok" in out
+    assert "bootstrap sample: local-call-copy-ternary ok" in out
+    assert "bootstrap sample: local-call-assign-copy-binary ok" in out
+    assert "bootstrap sample: local-call-assign-copy-ternary ok" in out
+    assert "bootstrap sample: local-call-binary ok" in out
+    assert "bootstrap sample: local-call-right-binary ok" in out
+    assert "bootstrap sample: local-call-right-ternary ok" in out
+    assert "bootstrap sample: local-call-right-local-binary ok" in out
+    assert "bootstrap sample: local-call-right-local-ternary ok" in out
+    assert "bootstrap sample: local-call-ternary ok" in out
+    assert "bootstrap sample: local-many-ints ok" in out
+    assert "bootstrap sample: local-many-calls ok" in out
+    assert "bootstrap fixture: index-core ok" in out
+    assert "bootstrap fixture: diagnostics ok" in out
+    assert "bootstrap fixture: compiler-index ok" in out
+    assert "bootstrap negative: stage2-duplicate-main rejected" in out
+    assert "bootstrap negative: stage3-duplicate-main rejected" in out
+    assert "bootstrap manifest:" in out
+    assert "bootstrap check: stage0 -> stage1 ok" in out
+    assert "stage1:" in out
+    assert "ret i32 7" in (tmp_path / "stage1-return-seven.ll").read_text(encoding="utf-8")
+    assert "ret i32 7" in (tmp_path / "stage1-local-consts.ll").read_text(encoding="utf-8")
+    assert "add i32 3, 4" in (tmp_path / "stage1-local-ints.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in (tmp_path / "stage1-local-ints-sub.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in (tmp_path / "stage1-local-ints-mul.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in (tmp_path / "stage1-local-ints-div.ll").read_text(encoding="utf-8")
+    stage1_local_int_ternary_ir = (tmp_path / "stage1-local-ints-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 5, 3" in stage1_local_int_ternary_ir
+    assert "select i1 %cond, i32 7, i32 1" in stage1_local_int_ternary_ir
+    for suffix, compare_needle, then_value in [
+        ("eq", "icmp eq i32 5, 5", 8),
+        ("ne", "icmp ne i32 5, 3", 9),
+        ("lt", "icmp slt i32 2, 3", 10),
+        ("le", "icmp sle i32 3, 3", 11),
+        ("gt", "icmp sgt i32 4, 3", 12),
+    ]:
+        local_ternary_ir = (tmp_path / f"stage1-local-ints-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert compare_needle in local_ternary_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 1" in local_ternary_ir
+    stage1_local_logical_ternary_ir = (tmp_path / "stage1-local-logical-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 70, 65" in stage1_local_logical_ternary_ir
+    assert "icmp sle i32 70, 90" in stage1_local_logical_ternary_ir
+    assert "and i1 %leftCond, %rightCond" in stage1_local_logical_ternary_ir
+    assert "select i1 %cond, i32 2, i32 1" in stage1_local_logical_ternary_ir
+    stage1_call_logical_ir = (tmp_path / "stage1-call-logical.ll").read_text(encoding="utf-8")
+    assert "call i32 @isAlpha()" in stage1_call_logical_ir
+    assert "call i32 @isDigit()" in stage1_call_logical_ir
+    assert "or i1 %leftCond, %rightCond" in stage1_call_logical_ir
+    assert "ret i32 7" in (tmp_path / "stage1-local-int-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 7, 2" in (tmp_path / "stage1-local-int-expression-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in (tmp_path / "stage1-local-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in (tmp_path / "stage1-local-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in (tmp_path / "stage1-local-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 3, 4" in (tmp_path / "stage1-local-two-int-expression-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in (tmp_path / "stage1-local-two-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in (tmp_path / "stage1-local-two-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in (tmp_path / "stage1-local-two-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 3, 4" in (tmp_path / "stage1-local-right-int.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in (tmp_path / "stage1-local-expressions.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in (tmp_path / "stage1-local-expression-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in (tmp_path / "stage1-local-expression-assign-copy.ll").read_text(encoding="utf-8")
+    stage1_local_expression_binary_ir = (tmp_path / "stage1-local-expression-binary.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage1_local_expression_binary_ir
+    assert "add i32 %value, 4" in stage1_local_expression_binary_ir
+    stage1_local_right_expression_binary_ir = (tmp_path / "stage1-local-right-expression-binary.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage1_local_right_expression_binary_ir
+    assert "add i32 4, %value" in stage1_local_right_expression_binary_ir
+    stage1_local_expression_ternary_ir = (tmp_path / "stage1-local-expression-ternary.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage1_local_expression_ternary_ir
+    assert "icmp sge i32 %value, 3" in stage1_local_expression_ternary_ir
+    stage1_local_right_expression_ternary_ir = (tmp_path / "stage1-local-right-expression-ternary.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage1_local_right_expression_ternary_ir
+    assert "icmp sge i32 4, %value" in stage1_local_right_expression_ternary_ir
+    assert "ret i32 7" in (tmp_path / "stage1-local-reassign.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in (tmp_path / "stage1-binary-add.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 1, 1" in (tmp_path / "stage1-local-token-kind.ll").read_text(encoding="utf-8")
+    assert 'c"target\\00"' in (tmp_path / "stage1-local-node-name.ll").read_text(encoding="utf-8")
+    assert "call i32 @answer()" in (tmp_path / "stage1-call.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in (tmp_path / "stage1-local-calls.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in (tmp_path / "stage1-local-call-copy.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in (tmp_path / "stage1-local-call-assign-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 %call, 2" in (tmp_path / "stage1-local-call-copy-binary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 %call, 40" in (tmp_path / "stage1-local-call-copy-ternary.ll").read_text(encoding="utf-8")
+    assert "add i32 %call, 2" in (tmp_path / "stage1-local-call-assign-copy-binary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 %call, 40" in (tmp_path / "stage1-local-call-assign-copy-ternary.ll").read_text(encoding="utf-8")
+    assert "add i32 %call, 2" in (tmp_path / "stage1-local-call-binary.ll").read_text(encoding="utf-8")
+    assert "add i32 2, %call" in (tmp_path / "stage1-local-call-right-binary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 40, %call" in (tmp_path / "stage1-local-call-right-ternary.ll").read_text(encoding="utf-8")
+    assert "add i32 2, %call" in (tmp_path / "stage1-local-call-right-local-binary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 40, %call" in (tmp_path / "stage1-local-call-right-local-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 %call, 40" in (tmp_path / "stage1-local-call-ternary.ll").read_text(encoding="utf-8")
+    assert "ret i32 40" in (tmp_path / "stage1-local-many-ints.ll").read_text(encoding="utf-8")
+    stage1_local_many_calls_ir = (tmp_path / "stage1-local-many-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage1_local_many_calls_ir
+    assert "call i32 @finalCall()" in stage1_local_many_calls_ir
+    stage1_string_ternary_ir = (tmp_path / "stage1-string-ternary.ll").read_text(encoding="utf-8")
+    assert "@.str.left = private unnamed_addr constant [5 x i8]" in stage1_string_ternary_ir
+    assert "select i1 %cond, i32 0, i32 1" in stage1_string_ternary_ir
+    stage1_local_string_ir = (tmp_path / "stage1-local-string.ll").read_text(encoding="utf-8")
+    assert 'c"blue\\00"' in stage1_local_string_ir
+    stage1_local_strings_ir = (tmp_path / "stage1-local-strings.ll").read_text(encoding="utf-8")
+    assert "@.str.right = private unnamed_addr constant [5 x i8]" in stage1_local_strings_ir
+    stage1_string_escape_ir = (tmp_path / "stage1-string-escape.ll").read_text(encoding="utf-8")
+    assert "@.str.left = private unnamed_addr constant [4 x i8]" in stage1_string_escape_ir
+    assert 'c"a\\22b\\00"' in stage1_string_escape_ir
+    stage1_string_newline_ir = (tmp_path / "stage1-string-newline.ll").read_text(encoding="utf-8")
+    assert 'c"a\\0Ab\\00"' in stage1_string_newline_ir
+    index_core_ir = (tmp_path / "stage1-index-core.ll").read_text(encoding="utf-8")
+    assert "define i32 @analyzeTopLevel" in index_core_ir
+    assert "call i32 @analyzeTopLevel" in index_core_ir
+    assert "@.needle.cli.entry" in index_core_ir
+    assert "bootstrap-stage1-front-end" not in index_core_ir
+    assert "declare i8* @strstr" in index_core_ir
+    assert "@.fmt.stage3.call.dynamic.ir" in index_core_ir
+    assert "@.fmt.stage3.binary.ir" in index_core_ir
+    assert "@.fmt.stage3.precedence.dynamic.ir" in index_core_ir
+    assert "@.fmt.stage3.ternary.ir" in index_core_ir
+    assert "define i1 @writeFile" in index_core_ir
+    assert "call i1 @writeFile" in index_core_ir
+    stage3_compiler_ir_length = stage3_compiler_ir_declared_length(read_template_source(ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"))
+    assert f"@.stage3.compiler.ir = private unnamed_addr constant [{stage3_compiler_ir_length} x i8]" in index_core_ir
+    assert "%local_status = select i1 %local_written, i32 0, i32 1" in index_core_ir
+    assert "%precedence_add_mul_status = select i1 %precedence_add_mul_written, i32 0, i32 1" in index_core_ir
+    assert "%precedence_sub_div_status = select i1 %precedence_sub_div_written, i32 0, i32 1" in index_core_ir
+    assert "%ternary_status = select i1 %ternary_written, i32 0, i32 1" in index_core_ir
+    assert "%block_status = select i1 %block_written, i32 0, i32 1" in index_core_ir
+    assert "%call_status = select i1 %call_written, i32 0, i32 1" in index_core_ir
+    assert "%mul_status = select i1 %mul_written, i32 0, i32 1" in index_core_ir
+    assert "%div_status = select i1 %div_written, i32 0, i32 1" in index_core_ir
+    assert "@.stage3.call.ir" not in index_core_ir
+    assert "@.stage3.zero.ir" not in index_core_ir
+    assert "define i32 @pipelineCompileSourceToIrFile" in index_core_ir
+    assert "define i32 @pipelineCompileFileToIrFile" in index_core_ir
+    assert "call i32 @pipelineCompileSourceToIrFile" in index_core_ir
+    assert "icmp sge i32 %argc, 3" in index_core_ir
+    assert "call i32 @pipelineCompileFileToIrFile" in index_core_ir
+    assert "ret i32 %status" in index_core_ir
+    compiler_index_ir = (tmp_path / "stage1-compiler-index.ll").read_text(encoding="utf-8")
+    assert "define i32 @analyzeTopLevel" in compiler_index_ir
+    assert "call i32 @analyzeTopLevel" in compiler_index_ir
+    assert "@.needle.cli.entry" in compiler_index_ir
+    assert "bootstrap-stage1-front-end" not in compiler_index_ir
+    assert "declare i8* @strstr" in compiler_index_ir
+    assert "@.fmt.stage3.call.dynamic.ir" in compiler_index_ir
+    assert "@.fmt.stage3.binary.ir" in compiler_index_ir
+    assert "@.fmt.stage3.precedence.dynamic.ir" in compiler_index_ir
+    assert "@.fmt.stage3.ternary.ir" in compiler_index_ir
+    assert "define i1 @writeFile" in compiler_index_ir
+    assert "call i1 @writeFile" in compiler_index_ir
+    assert f"@.stage3.compiler.ir = private unnamed_addr constant [{stage3_compiler_ir_length} x i8]" in compiler_index_ir
+    assert "%local_status = select i1 %local_written, i32 0, i32 1" in compiler_index_ir
+    assert "%precedence_add_mul_status = select i1 %precedence_add_mul_written, i32 0, i32 1" in compiler_index_ir
+    assert "%precedence_sub_div_status = select i1 %precedence_sub_div_written, i32 0, i32 1" in compiler_index_ir
+    assert "%ternary_status = select i1 %ternary_written, i32 0, i32 1" in compiler_index_ir
+    assert "%block_status = select i1 %block_written, i32 0, i32 1" in compiler_index_ir
+    assert "%call_status = select i1 %call_written, i32 0, i32 1" in compiler_index_ir
+    assert "%mul_status = select i1 %mul_written, i32 0, i32 1" in compiler_index_ir
+    assert "%div_status = select i1 %div_written, i32 0, i32 1" in compiler_index_ir
+    assert "@.stage3.call.ir" not in compiler_index_ir
+    assert "@.stage3.zero.ir" not in compiler_index_ir
+    assert "define i32 @pipelineCompileSourceToIrFile" in compiler_index_ir
+    assert "define i32 @pipelineCompileFileToIrFile" in compiler_index_ir
+    assert "call i32 @pipelineCompileSourceToIrFile" in compiler_index_ir
+    assert "icmp sge i32 %argc, 3" in compiler_index_ir
+    assert "call i32 @pipelineCompileFileToIrFile" in compiler_index_ir
+    assert "phi i32 [0, %entry], [%compiled, %compile]" in compiler_index_ir
+    assert "ret i32 %status" in compiler_index_ir
+    assert (tmp_path / "stage1-return-seven.ll").read_text(encoding="utf-8") == (tmp_path / "stage1-return-seven.repeat.ll").read_text(encoding="utf-8")
+    assert (tmp_path / "stage1-precedence.ll").read_text(encoding="utf-8") == (tmp_path / "stage1-precedence.repeat.ll").read_text(encoding="utf-8")
+    stage1_ternary_ge_ir = (tmp_path / "stage1-ternary-ge.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 2, 1" in stage1_ternary_ge_ir
+    assert "select i1 %cond, i32 5, i32 9" in stage1_ternary_ge_ir
+    assert (tmp_path / "stage1-ternary-ge.repeat.ll").read_text(encoding="utf-8") == stage1_ternary_ge_ir
+    assert (tmp_path / "stage2-ezc").exists()
+    assert (tmp_path / "stage2-ezc.o").exists()
+    stage3_ir = (tmp_path / "stage3-compiler-index.ll").read_text(encoding="utf-8")
+    assert "define i32 @pipelineCompileSourceToIrFile" in stage3_ir
+    assert "call i32 @pipelineCompileFileToIrFile" in stage3_ir
+    assert "ret i32 %status" in stage3_ir
+    assert "bootstrap-stage1-front-end" not in stage3_ir
+    assert (tmp_path / "stage3-compiler-index").exists()
+    assert (tmp_path / "stage3-compiler-index.o").exists()
+    assert (tmp_path / "stage3-compiler-index.repeat.ll").read_text(encoding="utf-8") == stage3_ir
+    stage4_ir = (tmp_path / "stage4-return-seven.ll").read_text(encoding="utf-8")
+    assert "ret i32 7" in stage4_ir
+    assert (tmp_path / "stage4-return-seven").exists()
+    assert (tmp_path / "stage4-return-seven.o").exists()
+    assert (tmp_path / "stage4-return-seven.ez").exists()
+    stage4_add_ir = (tmp_path / "stage4-binary-add.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage4_add_ir
+    assert "ret i32 %tmp" in stage4_add_ir
+    assert (tmp_path / "stage4-binary-add").exists()
+    assert (tmp_path / "stage4-binary-add.o").exists()
+    assert (tmp_path / "stage4-binary-add.ez").exists()
+    stage4_sub_ir = (tmp_path / "stage4-binary-sub.ll").read_text(encoding="utf-8")
+    assert "sub i32 11, 4" in stage4_sub_ir
+    assert "ret i32 %tmp" in stage4_sub_ir
+    assert (tmp_path / "stage4-binary-sub").exists()
+    assert (tmp_path / "stage4-binary-sub.o").exists()
+    assert (tmp_path / "stage4-binary-sub.ez").exists()
+    stage4_mul_ir = (tmp_path / "stage4-binary-mul.ll").read_text(encoding="utf-8")
+    assert "mul i32 4, 6" in stage4_mul_ir
+    assert "ret i32 %tmp" in stage4_mul_ir
+    assert (tmp_path / "stage4-binary-mul").exists()
+    assert (tmp_path / "stage4-binary-mul.o").exists()
+    assert (tmp_path / "stage4-binary-mul.ez").exists()
+    stage4_div_ir = (tmp_path / "stage4-binary-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage4_div_ir
+    assert "ret i32 %tmp" in stage4_div_ir
+    assert (tmp_path / "stage4-binary-div").exists()
+    assert (tmp_path / "stage4-binary-div.o").exists()
+    assert (tmp_path / "stage4-binary-div.ez").exists()
+    stage4_local_ir = (tmp_path / "stage4-local-const.ll").read_text(encoding="utf-8")
+    assert "ret i32 7" in stage4_local_ir
+    assert (tmp_path / "stage4-local-const").exists()
+    assert (tmp_path / "stage4-local-const.o").exists()
+    assert (tmp_path / "stage4-local-const.ez").exists()
+    stage4_local_let_ir = (tmp_path / "stage4-local-let.ll").read_text(encoding="utf-8")
+    assert "ret i32 12" in stage4_local_let_ir
+    assert (tmp_path / "stage4-local-let").exists()
+    assert (tmp_path / "stage4-local-let.o").exists()
+    assert (tmp_path / "stage4-local-let.ez").exists()
+    stage4_local_binary_ir = (tmp_path / "stage4-local-binary.ll").read_text(encoding="utf-8")
+    assert "add i32 5, 6" in stage4_local_binary_ir
+    assert "ret i32 %tmp" in stage4_local_binary_ir
+    assert (tmp_path / "stage4-local-binary").exists()
+    assert (tmp_path / "stage4-local-binary.o").exists()
+    assert (tmp_path / "stage4-local-binary.ez").exists()
+    stage4_precedence_ir = (tmp_path / "stage4-precedence.ll").read_text(encoding="utf-8")
+    assert "mul i32 2, 3" in stage4_precedence_ir
+    assert "add i32 1, %rhs" in stage4_precedence_ir
+    assert (tmp_path / "stage4-precedence").exists()
+    assert (tmp_path / "stage4-precedence.o").exists()
+    assert (tmp_path / "stage4-precedence.ez").exists()
+    stage4_precedence_sub_ir = (tmp_path / "stage4-precedence-sub-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 6, 2" in stage4_precedence_sub_ir
+    assert "sub i32 10, %rhs" in stage4_precedence_sub_ir
+    assert (tmp_path / "stage4-precedence-sub-div").exists()
+    assert (tmp_path / "stage4-precedence-sub-div.o").exists()
+    assert (tmp_path / "stage4-precedence-sub-div.ez").exists()
+    stage4_ternary_ge_ir = (tmp_path / "stage4-ternary-ge.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 2, 1" in stage4_ternary_ge_ir
+    assert "select i1 %cond, i32 5, i32 9" in stage4_ternary_ge_ir
+    assert (tmp_path / "stage4-ternary-ge").exists()
+    assert (tmp_path / "stage4-ternary-ge.o").exists()
+    assert (tmp_path / "stage4-ternary-ge.ez").exists()
+    stage4_block_ternary_ir = (tmp_path / "stage4-block-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 1, 1" in stage4_block_ternary_ir
+    assert "select i1 %cond, i32 5, i32 9" in stage4_block_ternary_ir
+    assert (tmp_path / "stage4-block-ternary").exists()
+    assert (tmp_path / "stage4-block-ternary.o").exists()
+    assert (tmp_path / "stage4-block-ternary.ez").exists()
+    stage4_call_ir = (tmp_path / "stage4-call.ll").read_text(encoding="utf-8")
+    assert "define i32 @meaning()" in stage4_call_ir
+    assert "call i32 @meaning()" in stage4_call_ir
+    assert (tmp_path / "stage4-call").exists()
+    assert (tmp_path / "stage4-call.o").exists()
+    assert (tmp_path / "stage4-call.ez").exists()
+    stage3_seven_ir = (tmp_path / "stage3-return-seven.ll").read_text(encoding="utf-8")
+    assert "ret i32 7" in stage3_seven_ir
+    assert (tmp_path / "stage3-return-seven").exists()
+    assert (tmp_path / "stage3-return-seven.o").exists()
+    assert (tmp_path / "stage3-return-seven.ez").exists()
+    stage3_local_ir = (tmp_path / "stage3-local-const.ll").read_text(encoding="utf-8")
+    assert "ret i32 7" in stage3_local_ir
+    assert (tmp_path / "stage3-local-const").exists()
+    assert (tmp_path / "stage3-local-const.o").exists()
+    assert (tmp_path / "stage3-local-const.ez").exists()
+    stage3_local_let_ir = (tmp_path / "stage3-local-let.ll").read_text(encoding="utf-8")
+    assert "ret i32 12" in stage3_local_let_ir
+    assert (tmp_path / "stage3-local-let").exists()
+    assert (tmp_path / "stage3-local-let.o").exists()
+    assert (tmp_path / "stage3-local-let.ez").exists()
+    stage3_local_binary_ir = (tmp_path / "stage3-local-binary.ll").read_text(encoding="utf-8")
+    assert "add i32 5, 6" in stage3_local_binary_ir
+    assert "ret i32 %tmp" in stage3_local_binary_ir
+    assert (tmp_path / "stage3-local-binary").exists()
+    assert (tmp_path / "stage3-local-binary.o").exists()
+    assert (tmp_path / "stage3-local-binary.ez").exists()
+    stage3_add_ir = (tmp_path / "stage3-binary-add.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage3_add_ir
+    assert "ret i32 %tmp" in stage3_add_ir
+    assert (tmp_path / "stage3-binary-add").exists()
+    assert (tmp_path / "stage3-binary-add.o").exists()
+    assert (tmp_path / "stage3-binary-add.ez").exists()
+    stage3_sub_ir = (tmp_path / "stage3-binary-sub.ll").read_text(encoding="utf-8")
+    assert "sub i32 11, 4" in stage3_sub_ir
+    assert "ret i32 %tmp" in stage3_sub_ir
+    assert (tmp_path / "stage3-binary-sub").exists()
+    assert (tmp_path / "stage3-binary-sub.o").exists()
+    assert (tmp_path / "stage3-binary-sub.ez").exists()
+    stage3_mul_ir = (tmp_path / "stage3-binary-mul.ll").read_text(encoding="utf-8")
+    assert "mul i32 4, 6" in stage3_mul_ir
+    assert "ret i32 %tmp" in stage3_mul_ir
+    assert (tmp_path / "stage3-binary-mul").exists()
+    assert (tmp_path / "stage3-binary-mul.o").exists()
+    assert (tmp_path / "stage3-binary-mul.ez").exists()
+    stage3_div_ir = (tmp_path / "stage3-binary-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage3_div_ir
+    assert "ret i32 %tmp" in stage3_div_ir
+    assert (tmp_path / "stage3-binary-div").exists()
+    assert (tmp_path / "stage3-binary-div.o").exists()
+    assert (tmp_path / "stage3-binary-div.ez").exists()
+    stage3_precedence_ir = (tmp_path / "stage3-precedence.ll").read_text(encoding="utf-8")
+    assert "mul i32 2, 3" in stage3_precedence_ir
+    assert "add i32 1, %rhs" in stage3_precedence_ir
+    assert (tmp_path / "stage3-precedence").exists()
+    assert (tmp_path / "stage3-precedence.o").exists()
+    assert (tmp_path / "stage3-precedence.ez").exists()
+    stage3_precedence_sub_ir = (tmp_path / "stage3-precedence-sub-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 6, 2" in stage3_precedence_sub_ir
+    assert "sub i32 10, %rhs" in stage3_precedence_sub_ir
+    assert (tmp_path / "stage3-precedence-sub-div").exists()
+    assert (tmp_path / "stage3-precedence-sub-div.o").exists()
+    assert (tmp_path / "stage3-precedence-sub-div.ez").exists()
+    stage3_left_precedence_ir = (tmp_path / "stage3-left-precedence.ll").read_text(encoding="utf-8")
+    assert "mul i32 2, 3" in stage3_left_precedence_ir
+    assert "add i32 %lhs, 1" in stage3_left_precedence_ir
+    assert (tmp_path / "stage3-left-precedence").exists()
+    assert (tmp_path / "stage3-left-precedence.o").exists()
+    assert (tmp_path / "stage3-left-precedence.ez").exists()
+    stage3_left_group_ir = (tmp_path / "stage3-left-group.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage3_left_group_ir
+    assert "mul i32 %lhs, 3" in stage3_left_group_ir
+    assert (tmp_path / "stage3-left-group").exists()
+    assert (tmp_path / "stage3-left-group.o").exists()
+    assert (tmp_path / "stage3-left-group.ez").exists()
+    stage3_ternary_ge_ir = (tmp_path / "stage3-ternary-ge.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 2, 1" in stage3_ternary_ge_ir
+    assert "select i1 %cond, i32 5, i32 9" in stage3_ternary_ge_ir
+    assert (tmp_path / "stage3-ternary-ge").exists()
+    assert (tmp_path / "stage3-ternary-ge.o").exists()
+    assert (tmp_path / "stage3-ternary-ge.ez").exists()
+    stage3_block_ternary_ir = (tmp_path / "stage3-block-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 1, 1" in stage3_block_ternary_ir
+    assert "select i1 %cond, i32 5, i32 9" in stage3_block_ternary_ir
+    assert (tmp_path / "stage3-block-ternary").exists()
+    assert (tmp_path / "stage3-block-ternary.o").exists()
+    assert (tmp_path / "stage3-block-ternary.ez").exists()
+    stage3_call_ir = (tmp_path / "stage3-call.ll").read_text(encoding="utf-8")
+    assert "define i32 @meaning()" in stage3_call_ir
+    assert "call i32 @meaning()" in stage3_call_ir
+    assert (tmp_path / "stage3-call").exists()
+    assert (tmp_path / "stage3-call.o").exists()
+    assert (tmp_path / "stage3-call.ez").exists()
+    stage3_call_binary_ir = (tmp_path / "stage3-call-binary.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage3_call_binary_ir
+    assert "add i32 %call, 2" in stage3_call_binary_ir
+    assert (tmp_path / "stage3-call-binary").exists()
+    assert (tmp_path / "stage3-call-binary.o").exists()
+    assert (tmp_path / "stage3-call-binary.ez").exists()
+    stage3_call_ternary_ir = (tmp_path / "stage3-call-ternary.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage3_call_ternary_ir
+    assert "icmp sge i32 %call, 40" in stage3_call_ternary_ir
+    assert "select i1 %cond, i32 7, i32 3" in stage3_call_ternary_ir
+    assert (tmp_path / "stage3-call-ternary").exists()
+    assert (tmp_path / "stage3-call-ternary.o").exists()
+    assert (tmp_path / "stage3-call-ternary.ez").exists()
+    manifest = (tmp_path / "stage1-manifest.txt").read_text(encoding="utf-8")
+    repeat_manifest = (tmp_path / "stage1-repeat-manifest.txt").read_text(encoding="utf-8")
+    stage2_manifest = (tmp_path / "stage2-manifest.txt").read_text(encoding="utf-8")
+    stage2_repeat_manifest = (tmp_path / "stage2-repeat-manifest.txt").read_text(encoding="utf-8")
+    stage4_manifest = (tmp_path / "stage4-manifest.txt").read_text(encoding="utf-8")
+    stage4_repeat_manifest = (tmp_path / "stage4-repeat-manifest.txt").read_text(encoding="utf-8")
+    assert repeat_manifest == manifest
+    assert stage2_repeat_manifest == stage2_manifest
+    assert stage4_repeat_manifest == stage4_manifest
+    assert "return-seven " in manifest
+    assert "local-const " in manifest
+    assert "binary-add " in manifest
+    assert "precedence " in manifest
+    assert "call " in manifest
+    assert "call-logical " in manifest
+    assert "index-core " in manifest
+    assert "diagnostics " in manifest
+    assert "compiler-index " in manifest
+    assert "compiler-index " in stage2_manifest
+    assert "return-seven " in stage2_manifest
+    assert "local-const " in stage2_manifest
+    assert "local-let " in stage2_manifest
+    assert "local-binary " in stage2_manifest
+    assert "local-ints-sub " in stage2_manifest
+    assert "local-ints-mul " in stage2_manifest
+    assert "local-ints-div " in stage2_manifest
+    assert "local-logical-ternary " in stage2_manifest
+    assert "local-int-expression-sub-copy " in stage2_manifest
+    assert "local-int-expression-mul-copy " in stage2_manifest
+    assert "local-int-expression-div-copy " in stage2_manifest
+    assert "local-two-int-expression-copy " in stage2_manifest
+    assert "local-two-int-expression-sub-copy " in stage2_manifest
+    assert "local-two-int-expression-mul-copy " in stage2_manifest
+    assert "local-two-int-expression-div-copy " in stage2_manifest
+    assert "binary-add " in stage2_manifest
+    assert "binary-sub " in stage2_manifest
+    assert "binary-mul " in stage2_manifest
+    assert "binary-div " in stage2_manifest
+    assert "precedence " in stage2_manifest
+    assert "precedence-sub-div " in stage2_manifest
+    assert "left-precedence " in stage2_manifest
+    assert "left-group " in stage2_manifest
+    assert "right-group " in stage2_manifest
+    assert "ternary-ge " in stage2_manifest
+    assert "ternary-eq " in stage2_manifest
+    assert "ternary-ne " in stage2_manifest
+    assert "ternary-lt " in stage2_manifest
+    assert "ternary-le " in stage2_manifest
+    assert "ternary-gt " in stage2_manifest
+    assert "block-ternary " in stage2_manifest
+    assert "call " in stage2_manifest
+    assert "call-logical " in stage2_manifest
+    assert "call-binary " in stage2_manifest
+    assert "call-ternary " in stage2_manifest
+    assert "call-ternary-eq " in stage2_manifest
+    assert "return-nine " in stage2_manifest
+    assert "return-seven " in stage4_manifest
+    assert "binary-add " in stage4_manifest
+    assert "binary-sub " in stage4_manifest
+    assert "binary-mul " in stage4_manifest
+    assert "binary-div " in stage4_manifest
+    assert "local-const " in stage4_manifest
+    assert "local-let " in stage4_manifest
+    assert "local-binary " in stage4_manifest
+    assert "local-ints-sub " in stage4_manifest
+    assert "local-ints-mul " in stage4_manifest
+    assert "local-ints-div " in stage4_manifest
+    assert "local-logical-ternary " in stage4_manifest
+    assert "local-int-expression-sub-copy " in stage4_manifest
+    assert "local-int-expression-mul-copy " in stage4_manifest
+    assert "local-int-expression-div-copy " in stage4_manifest
+    assert "local-two-int-expression-copy " in stage4_manifest
+    assert "local-two-int-expression-sub-copy " in stage4_manifest
+    assert "local-two-int-expression-mul-copy " in stage4_manifest
+    assert "local-two-int-expression-div-copy " in stage4_manifest
+    assert "precedence " in stage4_manifest
+    assert "precedence-sub-div " in stage4_manifest
+    assert "left-precedence " in stage4_manifest
+    assert "left-group " in stage4_manifest
+    assert "right-group " in stage4_manifest
+    assert "ternary-ge " in stage4_manifest
+    assert "ternary-eq " in stage4_manifest
+    assert "ternary-ne " in stage4_manifest
+    assert "ternary-lt " in stage4_manifest
+    assert "ternary-le " in stage4_manifest
+    assert "ternary-gt " in stage4_manifest
+    assert "block-ternary " in stage4_manifest
+    assert "call " in stage4_manifest
+    assert "call-logical " in stage4_manifest
+    assert "call-binary " in stage4_manifest
+    assert "call-ternary " in stage4_manifest
+    assert "call-ternary-eq " in stage4_manifest
+    assert (tmp_path / "stage4-return-seven.repeat.ll").read_text(encoding="utf-8") == stage4_ir
+    assert (tmp_path / "stage4-binary-add.repeat.ll").read_text(encoding="utf-8") == stage4_add_ir
+    assert (tmp_path / "stage4-binary-sub.repeat.ll").read_text(encoding="utf-8") == stage4_sub_ir
+    assert (tmp_path / "stage4-binary-mul.repeat.ll").read_text(encoding="utf-8") == stage4_mul_ir
+    assert (tmp_path / "stage4-binary-div.repeat.ll").read_text(encoding="utf-8") == stage4_div_ir
+    assert (tmp_path / "stage4-local-const.repeat.ll").read_text(encoding="utf-8") == stage4_local_ir
+    assert (tmp_path / "stage4-local-let.repeat.ll").read_text(encoding="utf-8") == stage4_local_let_ir
+    assert (tmp_path / "stage4-local-binary.repeat.ll").read_text(encoding="utf-8") == stage4_local_binary_ir
+    stage4_local_int_sub_ir = (tmp_path / "stage4-local-ints-sub.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage4_local_int_sub_ir
+    assert (tmp_path / "stage4-local-ints-sub.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_sub_ir
+    stage4_local_int_mul_ir = (tmp_path / "stage4-local-ints-mul.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage4_local_int_mul_ir
+    assert (tmp_path / "stage4-local-ints-mul.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_mul_ir
+    stage4_local_int_div_ir = (tmp_path / "stage4-local-ints-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage4_local_int_div_ir
+    assert (tmp_path / "stage4-local-ints-div.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_div_ir
+    stage4_local_int_ternary_ir = (tmp_path / "stage4-local-ints-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 5, 3" in stage4_local_int_ternary_ir
+    assert "select i1 %cond, i32 7, i32 1" in stage4_local_int_ternary_ir
+    assert (tmp_path / "stage4-local-ints-ternary.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_ternary_ir
+    stage4_local_logical_ternary_ir = (tmp_path / "stage4-local-logical-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 70, 65" in stage4_local_logical_ternary_ir
+    assert "icmp sle i32 70, 90" in stage4_local_logical_ternary_ir
+    assert "and i1 %leftCond, %rightCond" in stage4_local_logical_ternary_ir
+    assert "select i1 %cond, i32 2, i32 1" in stage4_local_logical_ternary_ir
+    assert (tmp_path / "stage4-local-logical-ternary.repeat.ll").read_text(encoding="utf-8") == stage4_local_logical_ternary_ir
+    for suffix, compare_needle, then_value in [
+        ("eq", "icmp eq i32 5, 5", 8),
+        ("ne", "icmp ne i32 5, 3", 9),
+        ("lt", "icmp slt i32 2, 3", 10),
+        ("le", "icmp sle i32 3, 3", 11),
+        ("gt", "icmp sgt i32 4, 3", 12),
+    ]:
+        local_ternary_ir = (tmp_path / f"stage4-local-ints-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert compare_needle in local_ternary_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 1" in local_ternary_ir
+        assert (tmp_path / f"stage4-local-ints-ternary-{suffix}.repeat.ll").read_text(encoding="utf-8") == local_ternary_ir
+    stage4_local_int_expression_sub_ir = (tmp_path / "stage4-local-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage4_local_int_expression_sub_ir
+    assert (tmp_path / "stage4-local-int-expression-sub-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_expression_sub_ir
+    stage4_local_int_expression_mul_ir = (tmp_path / "stage4-local-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage4_local_int_expression_mul_ir
+    assert (tmp_path / "stage4-local-int-expression-mul-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_expression_mul_ir
+    stage4_local_int_expression_div_ir = (tmp_path / "stage4-local-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage4_local_int_expression_div_ir
+    assert (tmp_path / "stage4-local-int-expression-div-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_int_expression_div_ir
+    stage4_local_two_int_expression_ir = (tmp_path / "stage4-local-two-int-expression-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 3, 4" in stage4_local_two_int_expression_ir
+    assert (tmp_path / "stage4-local-two-int-expression-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_two_int_expression_ir
+    stage4_local_two_int_expression_sub_ir = (tmp_path / "stage4-local-two-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage4_local_two_int_expression_sub_ir
+    assert (tmp_path / "stage4-local-two-int-expression-sub-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_two_int_expression_sub_ir
+    stage4_local_two_int_expression_mul_ir = (tmp_path / "stage4-local-two-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage4_local_two_int_expression_mul_ir
+    assert (tmp_path / "stage4-local-two-int-expression-mul-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_two_int_expression_mul_ir
+    stage4_local_two_int_expression_div_ir = (tmp_path / "stage4-local-two-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage4_local_two_int_expression_div_ir
+    assert (tmp_path / "stage4-local-two-int-expression-div-copy.repeat.ll").read_text(encoding="utf-8") == stage4_local_two_int_expression_div_ir
+    assert (tmp_path / "stage4-precedence.repeat.ll").read_text(encoding="utf-8") == stage4_precedence_ir
+    assert (tmp_path / "stage4-precedence-sub-div.repeat.ll").read_text(encoding="utf-8") == stage4_precedence_sub_ir
+    stage4_left_precedence_ir = (tmp_path / "stage4-left-precedence.ll").read_text(encoding="utf-8")
+    assert "mul i32 2, 3" in stage4_left_precedence_ir
+    assert "add i32 %lhs, 1" in stage4_left_precedence_ir
+    assert (tmp_path / "stage4-left-precedence.repeat.ll").read_text(encoding="utf-8") == stage4_left_precedence_ir
+    stage4_left_group_ir = (tmp_path / "stage4-left-group.ll").read_text(encoding="utf-8")
+    assert "add i32 1, 2" in stage4_left_group_ir
+    assert "mul i32 %lhs, 3" in stage4_left_group_ir
+    assert (tmp_path / "stage4-left-group.repeat.ll").read_text(encoding="utf-8") == stage4_left_group_ir
+    stage4_right_group_ir = (tmp_path / "stage4-right-group.ll").read_text(encoding="utf-8")
+    assert "add i32 2, 3" in stage4_right_group_ir
+    assert "mul i32 1, %rhs" in stage4_right_group_ir
+    assert (tmp_path / "stage4-right-group.repeat.ll").read_text(encoding="utf-8") == stage4_right_group_ir
+    assert (tmp_path / "stage4-ternary-ge.repeat.ll").read_text(encoding="utf-8") == stage4_ternary_ge_ir
+    stage4_ternary_eq_ir = (tmp_path / "stage4-ternary-eq.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 2, 2" in stage4_ternary_eq_ir
+    assert "select i1 %cond, i32 6, i32 9" in stage4_ternary_eq_ir
+    assert (tmp_path / "stage4-ternary-eq.repeat.ll").read_text(encoding="utf-8") == stage4_ternary_eq_ir
+    for ternary_name, ternary_needle, ternary_exit_code in [
+        ("ne", "icmp ne i32 2, 3", 7),
+        ("lt", "icmp slt i32 1, 2", 8),
+        ("le", "icmp sle i32 2, 2", 9),
+        ("gt", "icmp sgt i32 3, 2", 10),
+    ]:
+        ternary_ir = (tmp_path / f"stage4-ternary-{ternary_name}.ll").read_text(encoding="utf-8")
+        assert ternary_needle in ternary_ir
+        assert f"select i1 %cond, i32 {ternary_exit_code}, i32 99" in ternary_ir
+        assert (tmp_path / f"stage4-ternary-{ternary_name}.repeat.ll").read_text(encoding="utf-8") == ternary_ir
+    assert (tmp_path / "stage4-block-ternary.repeat.ll").read_text(encoding="utf-8") == stage4_block_ternary_ir
+    assert (tmp_path / "stage4-call.repeat.ll").read_text(encoding="utf-8") == stage4_call_ir
+    stage4_call_logical_ir = (tmp_path / "stage4-call-logical.ll").read_text(encoding="utf-8")
+    assert "define i32 @isAlpha()" in stage4_call_logical_ir
+    assert "define i32 @isDigit()" in stage4_call_logical_ir
+    assert "call i32 @isAlpha()" in stage4_call_logical_ir
+    assert "call i32 @isDigit()" in stage4_call_logical_ir
+    assert "or i1 %leftCond, %rightCond" in stage4_call_logical_ir
+    assert "zext i1 %cond to i32" in stage4_call_logical_ir
+    assert (tmp_path / "stage4-call-logical.repeat.ll").read_text(encoding="utf-8") == stage4_call_logical_ir
+    stage4_call_binary_ir = (tmp_path / "stage4-call-binary.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage4_call_binary_ir
+    assert "add i32 %call, 2" in stage4_call_binary_ir
+    assert (tmp_path / "stage4-call-binary.repeat.ll").read_text(encoding="utf-8") == stage4_call_binary_ir
+    stage4_call_ternary_ir = (tmp_path / "stage4-call-ternary.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage4_call_ternary_ir
+    assert "icmp sge i32 %call, 40" in stage4_call_ternary_ir
+    assert "select i1 %cond, i32 7, i32 3" in stage4_call_ternary_ir
+    assert (tmp_path / "stage4-call-ternary.repeat.ll").read_text(encoding="utf-8") == stage4_call_ternary_ir
+    stage4_call_ternary_eq_ir = (tmp_path / "stage4-call-ternary-eq.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage4_call_ternary_eq_ir
+    assert "icmp eq i32 %call, 42" in stage4_call_ternary_eq_ir
+    assert "select i1 %cond, i32 11, i32 3" in stage4_call_ternary_eq_ir
+    assert (tmp_path / "stage4-call-ternary-eq.repeat.ll").read_text(encoding="utf-8") == stage4_call_ternary_eq_ir
+    for suffix, compare_needle, then_value in [
+        ("ne", "icmp ne i32 %call, 42", 12),
+        ("lt", "icmp slt i32 %call, 40", 13),
+        ("le", "icmp sle i32 %call, 40", 14),
+        ("gt", "icmp sgt i32 %call, 40", 15),
+    ]:
+        call_ternary_ir = (tmp_path / f"stage4-call-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert "call i32 @meaning()" in call_ternary_ir
+        assert compare_needle in call_ternary_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 3" in call_ternary_ir
+        assert (tmp_path / f"stage4-call-ternary-{suffix}.repeat.ll").read_text(encoding="utf-8") == call_ternary_ir
+    stage4_local_many_calls_ir = (tmp_path / "stage4-local-many-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage4_local_many_calls_ir
+    assert "call i32 @finalCall()" in stage4_local_many_calls_ir
+    stage4_local_many_ints_ir = (tmp_path / "stage4-local-many-ints.ll").read_text(encoding="utf-8")
+    assert "ret i32 40" in stage4_local_many_ints_ir
+    assert (tmp_path / "stage3-return-seven.repeat.ll").read_text(encoding="utf-8") == stage3_seven_ir
+    assert (tmp_path / "stage3-local-const.repeat.ll").read_text(encoding="utf-8") == stage3_local_ir
+    assert (tmp_path / "stage3-local-let.repeat.ll").read_text(encoding="utf-8") == stage3_local_let_ir
+    assert (tmp_path / "stage3-local-binary.repeat.ll").read_text(encoding="utf-8") == stage3_local_binary_ir
+    stage3_local_int_sub_ir = (tmp_path / "stage3-local-ints-sub.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage3_local_int_sub_ir
+    assert (tmp_path / "stage3-local-ints-sub.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_sub_ir
+    stage3_local_int_mul_ir = (tmp_path / "stage3-local-ints-mul.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage3_local_int_mul_ir
+    assert (tmp_path / "stage3-local-ints-mul.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_mul_ir
+    stage3_local_int_div_ir = (tmp_path / "stage3-local-ints-div.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage3_local_int_div_ir
+    assert (tmp_path / "stage3-local-ints-div.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_div_ir
+    stage3_local_int_ternary_ir = (tmp_path / "stage3-local-ints-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 5, 3" in stage3_local_int_ternary_ir
+    assert "select i1 %cond, i32 7, i32 1" in stage3_local_int_ternary_ir
+    assert (tmp_path / "stage3-local-ints-ternary.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_ternary_ir
+    stage3_local_logical_ternary_ir = (tmp_path / "stage3-local-logical-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 70, 65" in stage3_local_logical_ternary_ir
+    assert "icmp sle i32 70, 90" in stage3_local_logical_ternary_ir
+    assert "and i1 %leftCond, %rightCond" in stage3_local_logical_ternary_ir
+    assert "select i1 %cond, i32 2, i32 1" in stage3_local_logical_ternary_ir
+    assert (tmp_path / "stage3-local-logical-ternary.repeat.ll").read_text(encoding="utf-8") == stage3_local_logical_ternary_ir
+    for suffix, compare_needle, then_value in [
+        ("eq", "icmp eq i32 5, 5", 8),
+        ("ne", "icmp ne i32 5, 3", 9),
+        ("lt", "icmp slt i32 2, 3", 10),
+        ("le", "icmp sle i32 3, 3", 11),
+        ("gt", "icmp sgt i32 4, 3", 12),
+    ]:
+        local_ternary_ir = (tmp_path / f"stage3-local-ints-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert compare_needle in local_ternary_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 1" in local_ternary_ir
+        assert (tmp_path / f"stage3-local-ints-ternary-{suffix}.repeat.ll").read_text(encoding="utf-8") == local_ternary_ir
+    stage3_local_int_expression_sub_ir = (tmp_path / "stage3-local-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage3_local_int_expression_sub_ir
+    assert (tmp_path / "stage3-local-int-expression-sub-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_expression_sub_ir
+    stage3_local_int_expression_mul_ir = (tmp_path / "stage3-local-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage3_local_int_expression_mul_ir
+    assert (tmp_path / "stage3-local-int-expression-mul-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_expression_mul_ir
+    stage3_local_int_expression_div_ir = (tmp_path / "stage3-local-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage3_local_int_expression_div_ir
+    assert (tmp_path / "stage3-local-int-expression-div-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_int_expression_div_ir
+    stage3_local_two_int_expression_ir = (tmp_path / "stage3-local-two-int-expression-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 3, 4" in stage3_local_two_int_expression_ir
+    assert (tmp_path / "stage3-local-two-int-expression-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_two_int_expression_ir
+    stage3_local_two_int_expression_sub_ir = (tmp_path / "stage3-local-two-int-expression-sub-copy.ll").read_text(encoding="utf-8")
+    assert "sub i32 9, 2" in stage3_local_two_int_expression_sub_ir
+    assert (tmp_path / "stage3-local-two-int-expression-sub-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_two_int_expression_sub_ir
+    stage3_local_two_int_expression_mul_ir = (tmp_path / "stage3-local-two-int-expression-mul-copy.ll").read_text(encoding="utf-8")
+    assert "mul i32 3, 4" in stage3_local_two_int_expression_mul_ir
+    assert (tmp_path / "stage3-local-two-int-expression-mul-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_two_int_expression_mul_ir
+    stage3_local_two_int_expression_div_ir = (tmp_path / "stage3-local-two-int-expression-div-copy.ll").read_text(encoding="utf-8")
+    assert "sdiv i32 8, 2" in stage3_local_two_int_expression_div_ir
+    assert (tmp_path / "stage3-local-two-int-expression-div-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_two_int_expression_div_ir
+    assert (tmp_path / "stage3-binary-add.repeat.ll").read_text(encoding="utf-8") == stage3_add_ir
+    assert (tmp_path / "stage3-binary-sub.repeat.ll").read_text(encoding="utf-8") == stage3_sub_ir
+    assert (tmp_path / "stage3-binary-mul.repeat.ll").read_text(encoding="utf-8") == stage3_mul_ir
+    assert (tmp_path / "stage3-binary-div.repeat.ll").read_text(encoding="utf-8") == stage3_div_ir
+    assert (tmp_path / "stage3-precedence.repeat.ll").read_text(encoding="utf-8") == stage3_precedence_ir
+    assert (tmp_path / "stage3-precedence-sub-div.repeat.ll").read_text(encoding="utf-8") == stage3_precedence_sub_ir
+    assert (tmp_path / "stage3-left-precedence.repeat.ll").read_text(encoding="utf-8") == stage3_left_precedence_ir
+    assert (tmp_path / "stage3-left-group.repeat.ll").read_text(encoding="utf-8") == stage3_left_group_ir
+    stage3_right_group_ir = (tmp_path / "stage3-right-group.ll").read_text(encoding="utf-8")
+    assert "add i32 2, 3" in stage3_right_group_ir
+    assert "mul i32 1, %rhs" in stage3_right_group_ir
+    assert (tmp_path / "stage3-right-group.repeat.ll").read_text(encoding="utf-8") == stage3_right_group_ir
+    assert (tmp_path / "stage3-ternary-ge.repeat.ll").read_text(encoding="utf-8") == stage3_ternary_ge_ir
+    stage3_ternary_eq_ir = (tmp_path / "stage3-ternary-eq.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 2, 2" in stage3_ternary_eq_ir
+    assert "select i1 %cond, i32 6, i32 9" in stage3_ternary_eq_ir
+    assert (tmp_path / "stage3-ternary-eq.repeat.ll").read_text(encoding="utf-8") == stage3_ternary_eq_ir
+    for ternary_name, ternary_needle, ternary_exit_code in [
+        ("ne", "icmp ne i32 2, 3", 7),
+        ("lt", "icmp slt i32 1, 2", 8),
+        ("le", "icmp sle i32 2, 2", 9),
+        ("gt", "icmp sgt i32 3, 2", 10),
+    ]:
+        ternary_ir = (tmp_path / f"stage3-ternary-{ternary_name}.ll").read_text(encoding="utf-8")
+        assert ternary_needle in ternary_ir
+        assert f"select i1 %cond, i32 {ternary_exit_code}, i32 99" in ternary_ir
+        assert (tmp_path / f"stage3-ternary-{ternary_name}.repeat.ll").read_text(encoding="utf-8") == ternary_ir
+    assert (tmp_path / "stage3-block-ternary.repeat.ll").read_text(encoding="utf-8") == stage3_block_ternary_ir
+    assert (tmp_path / "stage3-call.repeat.ll").read_text(encoding="utf-8") == stage3_call_ir
+    stage3_call_logical_ir = (tmp_path / "stage3-call-logical.ll").read_text(encoding="utf-8")
+    assert "define i32 @isAlpha()" in stage3_call_logical_ir
+    assert "define i32 @isDigit()" in stage3_call_logical_ir
+    assert "call i32 @isAlpha()" in stage3_call_logical_ir
+    assert "call i32 @isDigit()" in stage3_call_logical_ir
+    assert "or i1 %leftCond, %rightCond" in stage3_call_logical_ir
+    assert "zext i1 %cond to i32" in stage3_call_logical_ir
+    assert (tmp_path / "stage3-call-logical.repeat.ll").read_text(encoding="utf-8") == stage3_call_logical_ir
+    stage3_local_many_calls_ir = (tmp_path / "stage3-local-many-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage3_local_many_calls_ir
+    assert "call i32 @finalCall()" in stage3_local_many_calls_ir
+    assert (tmp_path / "stage3-local-many-calls.repeat.ll").read_text(encoding="utf-8") == stage3_local_many_calls_ir
+    stage3_local_many_ints_ir = (tmp_path / "stage3-local-many-ints.ll").read_text(encoding="utf-8")
+    assert "ret i32 40" in stage3_local_many_ints_ir
+    assert (tmp_path / "stage3-local-many-ints.repeat.ll").read_text(encoding="utf-8") == stage3_local_many_ints_ir
+    assert (tmp_path / "stage3-call-binary.repeat.ll").read_text(encoding="utf-8") == stage3_call_binary_ir
+    assert (tmp_path / "stage3-call-ternary.repeat.ll").read_text(encoding="utf-8") == stage3_call_ternary_ir
+    stage3_call_ternary_eq_ir = (tmp_path / "stage3-call-ternary-eq.ll").read_text(encoding="utf-8")
+    assert "call i32 @meaning()" in stage3_call_ternary_eq_ir
+    assert "icmp eq i32 %call, 42" in stage3_call_ternary_eq_ir
+    assert "select i1 %cond, i32 11, i32 3" in stage3_call_ternary_eq_ir
+    assert (tmp_path / "stage3-call-ternary-eq.repeat.ll").read_text(encoding="utf-8") == stage3_call_ternary_eq_ir
+    for suffix, compare_needle, then_value in [
+        ("ne", "icmp ne i32 %call, 42", 12),
+        ("lt", "icmp slt i32 %call, 40", 13),
+        ("le", "icmp sle i32 %call, 40", 14),
+        ("gt", "icmp sgt i32 %call, 40", 15),
+    ]:
+        call_ternary_ir = (tmp_path / f"stage3-call-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert "call i32 @meaning()" in call_ternary_ir
+        assert compare_needle in call_ternary_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 3" in call_ternary_ir
+        assert (tmp_path / f"stage3-call-ternary-{suffix}.repeat.ll").read_text(encoding="utf-8") == call_ternary_ir
+    stage3_nine_ir = (tmp_path / "stage3-return-nine.ll").read_text(encoding="utf-8")
+    assert "ret i32 9" in stage3_nine_ir
+    assert (tmp_path / "stage3-return-nine.repeat.ll").read_text(encoding="utf-8") == stage3_nine_ir
+    assert not (tmp_path / "stage3-unsupported.ll").exists()
+    assert "bootstrap stage2:" in out
+
+
+def test_bootstrap_diagnostics_fixture_runs_under_stage0():
+    assert ez.main(["run", str(ROOT / "compiler-ez" / "fixtures" / "diagnostics.ez")]) == 0
 
 
 def test_help_and_version_do_not_require_compiler_dependencies(monkeypatch, capsys):
@@ -268,6 +1234,48 @@ def test_build_writes_ir_for_output(tmp_path, capsys):
     assert 'ModuleID = "demo"' in ir_file.read_text(encoding="utf-8")
 
 
+def test_builtin_packages_resolve_without_deps(tmp_path, capsys):
+    """std 与仓库内置 UI 包不需要在 project.toml 的 [deps] 中声明。"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "index.ez").write_text(
+        '''
+from "std/io" import { println };
+from "ez-web-ui" import { Node };
+
+const main = (): I32 => {
+    const node = Node(id = 1);
+    println(msg = "builtin packages");
+    return node.id == 1 ? 0 : 1;
+};
+'''.strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    project_toml = tmp_path / "project.toml"
+    project_toml.write_text(
+        f'''
+[project]
+name = "demo"
+version = "0.1.0"
+main = "src/index.ez"
+
+[[output]]
+arch = "{ez._native_arch()}"
+os = "{ez._native_os()}"
+dir = "dist/native"
+'''.strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert ez.main(["build", "--project", str(project_toml)]) == 0
+
+    out = capsys.readouterr().out
+    assert "packages/std/io.ez" in out
+    assert "packages/ez-web-ui/index.ez" in out
+
+
 def test_build_writes_object_for_native_output(tmp_path, capsys):
     project_toml = write_project(
         tmp_path,
@@ -371,6 +1379,186 @@ def test_run_executes_top_level_statements_without_user_main(tmp_path):
 
     exe_file = tmp_path / "dist" / ez._native_os() / "demo"
     assert exe_file.exists()
+
+
+def test_run_reads_nested_struct_field_from_list_element(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'struct Span { column: I64; };\n'
+        'struct Diagnostic { span: Span; };\n'
+        'const main = (): I32 => {\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    diagnostics.push(item = Diagnostic(span = Span(column = 7)));\n'
+        '    return diagnostics[0].span.column == 7 ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_preserves_nested_struct_field_when_list_push_gets_function_result(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { listPush };\n'
+        'struct Span { start: I64; end: I64; line: I64; column: I64; };\n'
+        'struct Diagnostic { severity: I32; message: Str; span: Span; };\n'
+        'const makeSpan = (column: I64): Span => { return Span(start = 0, end = 0, line = 1, column = column); };\n'
+        'const makeDiagnostic = (message: Str, span: Span): Diagnostic => { return Diagnostic(severity = 1, message = message, span = span); };\n'
+        'const main = (): I32 => {\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    listPush<Diagnostic>(this = #diagnostics, item = makeDiagnostic(message = "invalid declaration", span = makeSpan(column = 7)));\n'
+        '    return diagnostics[0].span.column == 7 ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_preserves_nested_member_when_passed_to_struct_return_function(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { listPush };\n'
+        'struct Span { start: I64; end: I64; line: I64; column: I64; };\n'
+        'struct Node { span: Span; };\n'
+        'struct ParseResult { node: Node; };\n'
+        'struct Diagnostic { severity: I32; message: Str; span: Span; };\n'
+        'const makeDiagnostic = (message: Str, span: Span): Diagnostic => { return Diagnostic(severity = 1, message = message, span = span); };\n'
+        'const main = (): I32 => {\n'
+        '    const parsed = ParseResult(node = Node(span = Span(start = 0, end = 0, line = 1, column = 7)));\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    listPush<Diagnostic>(this = #diagnostics, item = makeDiagnostic(message = "invalid declaration", span = parsed.node.span));\n'
+        '    return diagnostics[0].span.column == 7 ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_preserves_local_aggregate_when_struct_literal_goes_into_list(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { listPush };\n'
+        'struct Span { start: I64; end: I64; line: I64; column: I64; };\n'
+        'struct Diagnostic { severity: I32; message: Str; span: Span; };\n'
+        'const main = (): I32 => {\n'
+        '    const span = Span(start = 0, end = 0, line = 1, column = 7);\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = 1, message = "invalid declaration", span = span));\n'
+        '    return diagnostics[0].span.column == 7 ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_preserves_imported_nested_struct_field_in_list_element(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "span.ez").write_text(
+        'export struct Span { start: I64; end: I64; line: I64; column: I64; };\n'
+        'export const makeSpan = (column: I64): Span => { return Span(start = 0, end = 0, line = 1, column = column); };\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "diagnostic.ez").write_text(
+        'from "./span.ez" import { Span };\n'
+        'export struct Diagnostic { severity: I32; message: Str; span: Span; };\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { listPush };\n'
+        'from "./span.ez" import { makeSpan };\n'
+        'from "./diagnostic.ez" import { Diagnostic };\n'
+        'const main = (): I32 => {\n'
+        '    const span = makeSpan(column = 7);\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = 1, message = "invalid declaration", span = span));\n'
+        '    return diagnostics[0].span.column == 7 ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_preserves_returned_list_after_loop_records_nested_diagnostics(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { listLen, listPush };\n'
+        'from "std/str" import { strEqual };\n'
+        'struct Span { start: I64; end: I64; line: I64; column: I64; };\n'
+        'struct Diagnostic { severity: I32; message: Str; span: Span; };\n'
+        'struct Result { diagnostics: List<Diagnostic>; first: Str; second: Str; };\n'
+        'const makeSpan = (column: I64): Span => { return Span(start = 0, end = 0, line = 1, column = column); };\n'
+        'const build = (): Result => {\n'
+        '    let errors: I32 = 0;\n'
+        '    let diagnostics: List<Diagnostic> = [];\n'
+        '    let first: Str = "";\n'
+        '    let firstSpan = makeSpan(column = 1);\n'
+        '    let second: Str = "";\n'
+        '    let secondSpan = makeSpan(column = 1);\n'
+        '    loop {\n'
+        '        (errors == 2) ? { break; };\n'
+        '        errors = errors + 1;\n'
+        '        const errorSpan = makeSpan(column = errors);\n'
+        '        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = 1, message = "invalid declaration", span = errorSpan));\n'
+        '        (strEqual(a = first, b = "")) ? {\n'
+        '            first = "invalid declaration";\n'
+        '            firstSpan = errorSpan;\n'
+        '        };\n'
+        '        (!strEqual(a = first, b = "") && strEqual(a = second, b = "") && errors == 2) ? {\n'
+        '            second = "invalid declaration";\n'
+        '            secondSpan = errorSpan;\n'
+        '        };\n'
+        '    };\n'
+        '    let resultDiagnostics: List<Diagnostic> = [];\n'
+        '    (!strEqual(a = first, b = "")) ? {\n'
+        '        listPush<Diagnostic>(this = #resultDiagnostics, item = Diagnostic(severity = 1, message = first, span = firstSpan));\n'
+        '    };\n'
+        '    (!strEqual(a = second, b = "")) ? {\n'
+        '        listPush<Diagnostic>(this = #resultDiagnostics, item = Diagnostic(severity = 1, message = second, span = secondSpan));\n'
+        '    };\n'
+        '    return Result(diagnostics = resultDiagnostics, first = first, second = second);\n'
+        '};\n'
+        'const main = (): I32 => {\n'
+        '    const result = build();\n'
+        '    (listLen<Diagnostic>(this = #result.diagnostics) != 2) ? { return 10; };\n'
+        '    (!strEqual(a = result.first, b = "invalid declaration")) ? { return 11; };\n'
+        '    (!strEqual(a = result.second, b = "invalid declaration")) ? { return 12; };\n'
+        '    (!strEqual(a = result.diagnostics[0].message, b = "invalid declaration")) ? { return 13; };\n'
+        '    (!strEqual(a = result.diagnostics[1].message, b = "invalid declaration")) ? { return 14; };\n'
+        '    return 0;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
 
 
 def test_run_executes_top_level_declarations_in_file_order_without_user_main(tmp_path):
@@ -806,6 +1994,75 @@ def after_build(context):
     assert (tmp_path / "plugin-after.txt").read_text(encoding="utf-8") == "demo.ll|x86_64"
 
 
+def test_build_hooks_can_emit_artifacts_from_any_stage(tmp_path, capsys):
+    project_toml = write_project(tmp_path, os_name="linux")
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        """
+from pathlib import Path
+
+
+def before_build(context):
+    emitted = context["emit"](
+        name="before-build.txt",
+        content="before:" + context["project"],
+    )
+    Path(context["root"], "plugin-before-path.txt").write_text(Path(emitted).name, encoding="utf-8")
+
+
+def after_analyze(context):
+    context["emit"](
+        name="after-analyze.txt",
+        content="|".join([
+            "after_analyze",
+            context["output"]["os"],
+            str(context["analysis_error_count"]),
+            str(context["source_count"]),
+        ]),
+    )
+""".lstrip(),
+        encoding="utf-8",
+    )
+    project_toml.write_text(
+        project_toml.read_text(encoding="utf-8") + '\n[[plugins]]\nname = "./plugin.py"\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["build", "--project", str(project_toml)]) == 0
+
+    capsys.readouterr()
+    build_artifacts = tmp_path / "dist" / "linux" / ".ez-artifacts"
+    assert (tmp_path / "plugin-before-path.txt").read_text(encoding="utf-8") == "before-build.txt"
+    assert (build_artifacts / "before-build.txt").read_text(encoding="utf-8") == "before:demo"
+    assert (build_artifacts / "after-analyze.txt").read_text(encoding="utf-8") == "after_analyze|linux|0|1"
+
+
+def test_build_transformer_hook_can_change_source_and_emit_artifact(tmp_path, capsys):
+    project_toml = write_project(tmp_path, os_name="linux")
+    (tmp_path / "src" / "index.ez").write_text("let x: I32 = 1;\n", encoding="utf-8")
+    plugin = tmp_path / "plugin.py"
+    plugin.write_text(
+        """
+def transform_source(context):
+    context["emit"](name="transform-input.ez", content=context["source"])
+    return "let x: I32 = 9;\\n"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    project_toml.write_text(
+        project_toml.read_text(encoding="utf-8") + '\n[[plugins]]\nname = "./plugin.py"\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["build", "--project", str(project_toml)]) == 0
+
+    capsys.readouterr()
+    build_artifacts = tmp_path / "dist" / "linux" / ".ez-artifacts"
+    assert (build_artifacts / "transform-input.ez").read_text(encoding="utf-8") == "let x: I32 = 1;\n"
+    ir_text = (tmp_path / "dist" / "linux" / "demo.ll").read_text(encoding="utf-8")
+    assert "store i32 9" in ir_text
+
+
 def test_build_rejects_invalid_plugin_args(tmp_path, capsys):
     project_toml = write_project(tmp_path, os_name="linux")
     project_toml.write_text(
@@ -904,6 +2161,419 @@ def test_build_links_c_extern_into_native_executable(tmp_path, capsys):
     assert subprocess.run([str(exe_file)]).returncode == 0
     extern_objects = list((tmp_path / "dist" / ez._native_os() / ".extern").glob("*.o"))
     assert extern_objects
+
+
+def test_bootstrap_compiler_smoke_builds_and_runs(capsys):
+    project_toml = ROOT / "compiler-ez" / "project.toml"
+
+    assert ez.main(["build", "--project", str(project_toml)]) == 0
+
+    exe_file = ROOT / "compiler-ez" / "dist" / f"{ez._native_os()}-{ez._native_arch()}" / "ezc"
+    assert exe_file.exists()
+    completed = subprocess.run([str(exe_file)], text=True, capture_output=True, timeout=20)
+    assert completed.returncode == 0
+    assert "EzLang bootstrap frontend smoke" in completed.stdout
+    assert "frontend/emitter.ez" in capsys.readouterr().out
+
+    tmp_dir = ROOT / "compiler-ez" / ".tmp-test"
+    tmp_dir.mkdir(exist_ok=True)
+    input_file = tmp_dir / "input.ez"
+    output_file = tmp_dir / "out.ll"
+    input_file.write_text("const main = (): I32 => { return 7; };\n", encoding="utf-8")
+    try:
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const value = 7; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { let value: I32 = 7; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const value = 1 + 2; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "add i32 1, 2" in output_text
+        assert "ret i32 %tmp" in output_text
+
+        input_file.write_text("const main = (): I32 => { let value: I32 = 8 / 2; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "sdiv i32 8, 2" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text(
+            "const answer = (): I32 => { return 42; };\n"
+            "const main = (): I32 => { const value = answer(); return value; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "define i32 @answer()" in output_text
+        assert "call i32 @answer()" in output_text
+
+        input_file.write_text("const main = (): I32 => { const value = 7; return value + 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "add i32 7, 1" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const value = 7; return 1 + value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "add i32 1, 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text(
+            "const answer = (): I32 => { return 41; };\n"
+            "const main = (): I32 => { const value = answer(); return value + 1; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "call i32 @answer()" in output_text
+        assert "add i32 %call, 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { const value = 7; return value == 7 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "icmp eq i32 7, 7" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { const value = 7; return 7 == value ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 7, 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 7 != 8 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp ne i32 7, 8" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 7 < 8 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp slt i32 7, 8" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 7 <= 7 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp sle i32 7, 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 8 > 7 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp sgt i32 8, 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 8 >= 8 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp sge i32 8, 8" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text(
+            "const answer = (): I32 => { return 7; };\n"
+            "const main = (): I32 => { const value = answer(); return value == 7 ? 0 : 1; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "call i32 @answer()" in output_text
+        assert "icmp eq i32 %call, 7" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { (1 == 1) ? { return 0; }; return 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "icmp eq i32 1, 1" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { const value = 7; (value == 7) ? { return 0; }; return 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 7, 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { loop { break; }; return 7; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { let value: I32 = 0; loop { value = 7; break; }; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { let value: I32 = 1; loop { value = value + 1; break; }; return value; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "add i32 1, 1" in output_text
+        assert "ret i32 %tmp" in output_text
+
+        input_file.write_text(
+            "const answer = (): I32 => { return 7; };\n"
+            "const main = (): I32 => { let value: I32 = 0; loop { value = answer(); break; }; return value; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "call i32 @answer()" in output_text
+        assert "ret i32 %tmp" in output_text
+
+        input_file.write_text('const main = (): I32 => { return strEqual(a = "x", b = "x") ? 0 : 1; };\n', encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "declare i1 @strEqual" in output_text
+        assert "call i1 @strEqual" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text(
+            "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "icmp sge i32 70, 65" in output_text
+        assert "icmp sle i32 70, 90" in output_text
+        assert "and i1 %leftCond, %rightCond" in output_text
+        assert "select i1 %cond, i32 2, i32 1" in output_text
+
+        input_file.write_text(
+            "const isAlpha = (): Bool => { return true; };\n"
+            "const isDigit = (): Bool => { return false; };\n"
+            "const main = (): Bool => { return isAlpha() || isDigit(); };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "call i32 @isAlpha()" in output_text
+        assert "call i32 @isDigit()" in output_text
+        assert "or i1 %leftCond, %rightCond" in output_text
+        assert "ret i32 %tmp" in output_text
+
+        input_file.write_text('const main = (): I32 => { return strEqual(a = "return", b = "return") ? 0 : 1; };\n', encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "[7 x i8] c\"return\\00\"" in output_text
+        assert "call i1 @strEqual" in output_text
+
+        input_file.write_text('const main = (): I32 => { return strEqual(a = "continue", b = "continue") ? 0 : 1; };\n', encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "[9 x i8] c\"continue\\00\"" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text('const main = (): I32 => { return strEqual(a = "struct", b = "struct") ? 0 : 1; };\n', encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "[7 x i8] c\"struct\\00\"" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return token.kind == 0 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "icmp eq i32 0, 0" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { return token.kind == tokenEof ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 0, 0" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return token.kind == tokenKeyword ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 0, 5" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const token = makeToken(kind = tokenKeyword, text = \"\", span = span); return token.kind == tokenKeyword ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 5, 5" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const node = makeAstNode(kind = astConstDecl, name = \"main\", span = span); return node.kind == astConstDecl ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 4, 4" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const node = makeAstNode(kind = astConstDecl, name = \"main\", span = span); return strEqual(a = node.name, b = \"main\") ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "[5 x i8] c\"main\\00\"" in output_text
+        assert "call i1 @strEqual" in output_text
+
+        input_file.write_text("const main = (): I32 => { const symbol = makeSymbol(name = \"main\", kind = symbolConst, fieldCount = 0, paramCount = 0); return symbol.kind == symbolConst ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp eq i32 2, 2" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { const symbol = makeSymbol(name = \"main\", kind = symbolConst, fieldCount = 0, paramCount = 0); return strEqual(a = symbol.name, b = \"main\") ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "[5 x i8] c\"main\\00\"" in output_text
+        assert "call i1 @strEqual" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 1 + 2; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "add i32 1, 2" in output_text
+        assert "ret i32 %tmp" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 5 - 3; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "sub i32 5, 3" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 4 * 6; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "mul i32 4, 6" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 1 + 2 * 3; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "mul i32 2, 3" in output_text
+        assert "add i32 1, %rhs" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 2 * 3 + 4; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "mul i32 2, 3" in output_text
+        assert "add i32 %lhs, 4" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 9 - 2 * 3; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "mul i32 2, 3" in output_text
+        assert "sub i32 9, %rhs" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 8 / 2; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "sdiv i32 8, 2" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 1 + 6 / 3; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "sdiv i32 6, 3" in output_text
+        assert "add i32 1, %rhs" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 8 / 2 + 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "sdiv i32 8, 2" in output_text
+        assert "add i32 %lhs, 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { return (1 + 2) * 3; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "add i32 1, 2" in output_text
+        assert "mul i32 %lhs, 3" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 1 * (2 + 3); };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "add i32 2, 3" in output_text
+        assert "mul i32 1, %rhs" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 1 == 1 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "icmp eq i32 1, 1" in output_text
+        assert "select i1 %cond, i32 0, i32 1" in output_text
+
+        input_file.write_text("const main = (): I32 => { return 1 != 2 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp ne i32 1, 2" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 1 < 2 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp slt i32 1, 2" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text("const main = (): I32 => { return 2 >= 1 ? 0 : 1; };\n", encoding="utf-8")
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "icmp sge i32 2, 1" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text(
+            "const answer = (): I32 => { return 42; };\n"
+            "const main = (): I32 => { return answer(); };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "define i32 @answer()" in output_text
+        assert "ret i32 42" in output_text
+        assert "call i32 @answer()" in output_text
+
+        input_file.write_text(
+            'from "std/io" import { println };\n'
+            'extern "native.c";\n'
+            "export const answer = (): I32 => { return 42; };\n"
+            "export const main = (): I32 => { return answer(); };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        output_text = output_file.read_text(encoding="utf-8")
+        assert "define i32 @answer()" in output_text
+        assert "call i32 @answer()" in output_text
+
+        input_file.write_text(
+            "struct One { value: I32; };\n"
+            "struct Two { value: I32; };\n"
+            "struct Three { value: I32; };\n"
+            "struct Four { value: I32; };\n"
+            "struct Five { value: I32; };\n"
+            "struct Six { value: I32; };\n"
+            "struct Seven { value: I32; };\n"
+            "struct Eight { value: I32; };\n"
+            "struct Nine { value: I32; };\n"
+            "struct Ten { value: I32; };\n"
+            "export const main = (): I32 => { return 7; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+
+        input_file.write_text(
+            "struct Wide { a: I32; b: I32; c: I32; d: I32; e: I32; f: I32; g: I32; h: I32; i: I32; j: I32; k: I32; l: I32; };\n"
+            "const helper = (a: I32, b: I32, c: I32, d: I32, e: I32, f: I32, g: I32, h: I32, i: I32, j: I32, k: I32, l: I32): I32 => { return 0; };\n"
+            "export const main = (): I32 => { return 7; };\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run([str(exe_file), str(input_file), str(output_file)], text=True, capture_output=True)
+        assert completed.returncode == 0
+        assert "ret i32 7" in output_file.read_text(encoding="utf-8")
+    finally:
+        output_file.unlink(missing_ok=True)
+        input_file.unlink(missing_ok=True)
+        tmp_dir.rmdir()
 
 
 def test_build_reports_missing_extern_with_search_roots(tmp_path, capsys):
@@ -1285,6 +2955,57 @@ def test_run_std_fmt_format_brace_placeholders(tmp_path):
     )
 
     assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_returned_formatted_string_survives_caller_use(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    out_file = tmp_path / "out.txt"
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/fmt" import { format };\n'
+        'from "std/fs" import { writeFile };\n'
+        'from "std/str" import { strToBytes };\n'
+        'const makeText = (): Str => {\n'
+        '    return format(template = "ret i32 {}", args = ["7"]);\n'
+        '};\n'
+        'const main = (): I32 => {\n'
+        f'    return writeFile(path = "{out_file}", content = strToBytes(s = makeText())) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+    assert out_file.read_text(encoding="utf-8") == "ret i32 7"
+
+
+def test_run_imported_string_constant_preserves_value(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    out_file = tmp_path / "out.txt"
+    (tmp_path / "src" / "lib.ez").write_text(
+        'export const template: Str = "ret i32 {}";\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "./lib.ez" import { template };\n'
+        'from "std/fmt" import { format };\n'
+        'from "std/fs" import { writeFile };\n'
+        'from "std/str" import { strToBytes };\n'
+        'const main = (): I32 => {\n'
+        '    const text = format(template = template, args = ["7"]);\n'
+        f'    return writeFile(path = "{out_file}", content = strToBytes(s = text)) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+    assert out_file.read_text(encoding="utf-8") == "ret i32 7"
 
 
 def test_run_string_interpolation_uses_dynamic_length(tmp_path):
@@ -5806,6 +7527,29 @@ def test_run_links_std_fs_io_os_native_abi(tmp_path):
     assert ez.main(["run", "--project", str(project_toml)]) == 0
 
 
+
+def test_run_read_file_text_supports_contains(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    data_file = (tmp_path / "source.ez").as_posix()
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/fs" import { readFile, writeFile, removeFile };\n'
+        'from "std/str" import { strContains, strFromBytes, strToBytes };\n'
+        'const main = (): I32 => {\n'
+        f'    const wrote = writeFile(path = "{data_file}", content = strToBytes(s = "const main = (): I32 => {{ return 1 + 2; }};\\n"));\n'
+        f'    const data = readFile(path = "{data_file}");\n'
+        '    const text = strFromBytes(data = data);\n'
+        f'    const removed = removeFile(path = "{data_file}");\n'
+        '    return (wrote && text.ok && strContains(s = text.value, needle = "1 + 2") && removed) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
 def test_run_std_fs_recursive_dir_list_and_millisecond_stat(tmp_path):
     project_toml = write_project(
         tmp_path,
@@ -6138,6 +7882,121 @@ def test_run_dict_hash_index_handles_delete_and_reinsert(tmp_path):
         '    values[9] += 1;\n'
         '    const after = !dictHas<I32, I32>(this = #values, key = 2) && values[9] == 91 && values[10] == 100;\n'
         '    return (before && removed && after && dictLen<I32, I32>(this = #values) == 9) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_dict_grows_page_table_beyond_eight_pages(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    inserts = "\n".join(f"    values[{i}] = {i};" for i in range(1, 74))
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { dictHas, dictLen };\n'
+        'const main = (): I32 => {\n'
+        '    let values: { [key: I32]: I32 } = {};\n'
+        f'{inserts}\n'
+        '    const hasLast = dictHas<I32, I32>(this = #values, key = 73);\n'
+        '    return (hasLast && values[73] == 73 && dictLen<I32, I32>(this = #values) == 73) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_dict_growth_does_not_corrupt_earlier_struct_values(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    inserts = "\n".join(f"    values[{i}] = {i};" for i in range(1, 74))
+    (tmp_path / "src" / "index.ez").write_text(
+        'struct Token { kind: I32; text: Str; };\n'
+        'const main = (): I32 => {\n'
+        '    const first = Token(kind = 5, text = "struct");\n'
+        '    let values: { [key: I32]: I32 } = {};\n'
+        f'{inserts}\n'
+        '    return (first.kind == 5 && values[73] == 73) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_dict_growth_does_not_corrupt_earlier_struct_string_fields(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    inserts = "\n".join(f"    values[{i}] = {i};" for i in range(1, 74))
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/collections" import { dictHas };\n'
+        'from "std/str" import { strEqual };\n'
+        'struct Token { kind: I32; text: Str; };\n'
+        'const main = (): I32 => {\n'
+        '    const first = Token(kind = 5, text = "struct");\n'
+        '    let values: { [key: I32]: I32 } = {};\n'
+        f'{inserts}\n'
+        '    return (dictHas<I32, I32>(this = #values, key = 73) && strEqual(a = first.text, b = "struct")) ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_many_calls_preserve_returned_struct_string_field(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    calls = "\n".join(
+        f'    const value{i} = makeValue(text = source);'
+        for i in range(1, 80)
+    )
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/str" import { strEqual, strSliceBytes };\n'
+        'struct Token { text: Str; };\n'
+        'const makeValue = (text: Str): Token => { return Token(text = strSliceBytes(s = text, start = 0, end = 6)); };\n'
+        'const main = (): I32 => {\n'
+        '    const source = "struct Parser";\n'
+        '    const firstResult = makeValue(text = source);\n'
+        '    const first = firstResult;\n'
+        f'{calls}\n'
+        '    return strEqual(a = first.text, b = "struct") ? 0 : 1;\n'
+        '};\n',
+        encoding="utf-8",
+    )
+
+    assert ez.main(["run", "--project", str(project_toml)]) == 0
+
+
+def test_run_arena_growth_preserves_earlier_aggregate_string_field(tmp_path):
+    project_toml = write_project(
+        tmp_path,
+        os_name=ez._native_os(),
+        arch=ez._native_arch(),
+    )
+    large = "x" * (1024 * 1024 + 64)
+    (tmp_path / "src" / "index.ez").write_text(
+        'from "std/str" import { strEqual, strSliceBytes };\n'
+        'struct Token { text: Str; };\n'
+        'const makeToken = (source: Str): Token => { return Token(text = strSliceBytes(s = source, start = 0, end = 6)); };\n'
+        'const main = (): I32 => {\n'
+        '    const first = makeToken(source = "struct Parser");\n'
+        f'    const big = "{large}";\n'
+        '    const copied = strSliceBytes(s = big, start = 0, end = 1024);\n'
+        '    return strEqual(a = first.text, b = "struct") ? 0 : 1;\n'
         '};\n',
         encoding="utf-8",
     )

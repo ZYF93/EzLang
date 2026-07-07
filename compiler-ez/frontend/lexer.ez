@@ -1,0 +1,358 @@
+// EzLang 自举前端：最小 lexer API
+
+from "./token.ez" import { SourceSpan, Token, eofToken, makeSpan, makeToken, tokenEof, tokenIdentifier, tokenInteger, tokenKeyword, tokenString, tokenSymbol, tokenTypeIdentifier, tokenUnknown };
+from "std/str" import { strByteLen, strCharAt, strEqual, strIndexOf, strSliceBytes };
+
+export struct LexerState {
+    source: Str;
+    offset: I64;
+    line: I64;
+    column: I64;
+};
+
+export struct TokenResult {
+    token: Token;
+    next: LexerState;
+};
+
+export const newLexer = (source: Str): LexerState => {
+    return LexerState(source = source, offset = 0, line = 1, column = 1);
+};
+
+export const isAlpha = (code: I32): Bool => {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95;
+};
+
+export const isDigit = (code: I32): Bool => {
+    return code >= 48 && code <= 57;
+};
+
+export const isIdentContinue = (code: I32): Bool => {
+    return isAlpha(code = code) || isDigit(code = code);
+};
+
+export const charCode = (ch: Str): I32 => {
+    (strEqual(a = ch, b = "\n")) ? { return 10; };
+    (strEqual(a = ch, b = "\r")) ? { return 13; };
+    (strEqual(a = ch, b = "\t")) ? { return 9; };
+    (strEqual(a = ch, b = " ")) ? { return 32; };
+    (strEqual(a = ch, b = "!")) ? { return 33; };
+    (strEqual(a = ch, b = "\"")) ? { return 34; };
+    (strEqual(a = ch, b = "#")) ? { return 35; };
+    (strEqual(a = ch, b = "%")) ? { return 37; };
+    (strEqual(a = ch, b = "&")) ? { return 38; };
+    (strEqual(a = ch, b = "(")) ? { return 40; };
+    (strEqual(a = ch, b = ")")) ? { return 41; };
+    (strEqual(a = ch, b = "*")) ? { return 42; };
+    (strEqual(a = ch, b = "+")) ? { return 43; };
+    (strEqual(a = ch, b = ",")) ? { return 44; };
+    (strEqual(a = ch, b = "-")) ? { return 45; };
+    (strEqual(a = ch, b = ".")) ? { return 46; };
+    (strEqual(a = ch, b = "/")) ? { return 47; };
+    (strEqual(a = ch, b = "0")) ? { return 48; };
+    (strEqual(a = ch, b = "1")) ? { return 49; };
+    (strEqual(a = ch, b = "2")) ? { return 50; };
+    (strEqual(a = ch, b = "3")) ? { return 51; };
+    (strEqual(a = ch, b = "4")) ? { return 52; };
+    (strEqual(a = ch, b = "5")) ? { return 53; };
+    (strEqual(a = ch, b = "6")) ? { return 54; };
+    (strEqual(a = ch, b = "7")) ? { return 55; };
+    (strEqual(a = ch, b = "8")) ? { return 56; };
+    (strEqual(a = ch, b = "9")) ? { return 57; };
+    (strEqual(a = ch, b = ":")) ? { return 58; };
+    (strEqual(a = ch, b = ";")) ? { return 59; };
+    (strEqual(a = ch, b = "<")) ? { return 60; };
+    (strEqual(a = ch, b = "=")) ? { return 61; };
+    (strEqual(a = ch, b = ">")) ? { return 62; };
+    (strEqual(a = ch, b = "?")) ? { return 63; };
+    (strEqual(a = ch, b = "A")) ? { return 65; };
+    (strEqual(a = ch, b = "B")) ? { return 66; };
+    (strEqual(a = ch, b = "C")) ? { return 67; };
+    (strEqual(a = ch, b = "D")) ? { return 68; };
+    (strEqual(a = ch, b = "E")) ? { return 69; };
+    (strEqual(a = ch, b = "F")) ? { return 70; };
+    (strEqual(a = ch, b = "G")) ? { return 71; };
+    (strEqual(a = ch, b = "H")) ? { return 72; };
+    (strEqual(a = ch, b = "I")) ? { return 73; };
+    (strEqual(a = ch, b = "J")) ? { return 74; };
+    (strEqual(a = ch, b = "K")) ? { return 75; };
+    (strEqual(a = ch, b = "L")) ? { return 76; };
+    (strEqual(a = ch, b = "M")) ? { return 77; };
+    (strEqual(a = ch, b = "N")) ? { return 78; };
+    (strEqual(a = ch, b = "O")) ? { return 79; };
+    (strEqual(a = ch, b = "P")) ? { return 80; };
+    (strEqual(a = ch, b = "Q")) ? { return 81; };
+    (strEqual(a = ch, b = "R")) ? { return 82; };
+    (strEqual(a = ch, b = "S")) ? { return 83; };
+    (strEqual(a = ch, b = "T")) ? { return 84; };
+    (strEqual(a = ch, b = "U")) ? { return 85; };
+    (strEqual(a = ch, b = "V")) ? { return 86; };
+    (strEqual(a = ch, b = "W")) ? { return 87; };
+    (strEqual(a = ch, b = "X")) ? { return 88; };
+    (strEqual(a = ch, b = "Y")) ? { return 89; };
+    (strEqual(a = ch, b = "Z")) ? { return 90; };
+    (strEqual(a = ch, b = "[")) ? { return 91; };
+    (strEqual(a = ch, b = "\\")) ? { return 92; };
+    (strEqual(a = ch, b = "]")) ? { return 93; };
+    (strEqual(a = ch, b = "_")) ? { return 95; };
+    (strEqual(a = ch, b = "a")) ? { return 97; };
+    (strEqual(a = ch, b = "b")) ? { return 98; };
+    (strEqual(a = ch, b = "c")) ? { return 99; };
+    (strEqual(a = ch, b = "d")) ? { return 100; };
+    (strEqual(a = ch, b = "e")) ? { return 101; };
+    (strEqual(a = ch, b = "f")) ? { return 102; };
+    (strEqual(a = ch, b = "g")) ? { return 103; };
+    (strEqual(a = ch, b = "h")) ? { return 104; };
+    (strEqual(a = ch, b = "i")) ? { return 105; };
+    (strEqual(a = ch, b = "j")) ? { return 106; };
+    (strEqual(a = ch, b = "k")) ? { return 107; };
+    (strEqual(a = ch, b = "l")) ? { return 108; };
+    (strEqual(a = ch, b = "m")) ? { return 109; };
+    (strEqual(a = ch, b = "n")) ? { return 110; };
+    (strEqual(a = ch, b = "o")) ? { return 111; };
+    (strEqual(a = ch, b = "p")) ? { return 112; };
+    (strEqual(a = ch, b = "q")) ? { return 113; };
+    (strEqual(a = ch, b = "r")) ? { return 114; };
+    (strEqual(a = ch, b = "s")) ? { return 115; };
+    (strEqual(a = ch, b = "t")) ? { return 116; };
+    (strEqual(a = ch, b = "u")) ? { return 117; };
+    (strEqual(a = ch, b = "v")) ? { return 118; };
+    (strEqual(a = ch, b = "w")) ? { return 119; };
+    (strEqual(a = ch, b = "x")) ? { return 120; };
+    (strEqual(a = ch, b = "y")) ? { return 121; };
+    (strEqual(a = ch, b = "z")) ? { return 122; };
+    (strEqual(a = ch, b = "{")) ? { return 123; };
+    (strEqual(a = ch, b = "|")) ? { return 124; };
+    (strEqual(a = ch, b = "}")) ? { return 125; };
+    return -1;
+};
+
+export const currentCode = (state: LexerState): I32 => {
+    (state.offset >= strByteLen(s = state.source)) ? { return 0; };
+    const ch = strSliceBytes(s = state.source, start = state.offset, end = state.offset + 1);
+    return charCode(ch = ch);
+};
+
+export const advance = (state: LexerState): LexerState => {
+    const code = currentCode(state = state);
+    (code == 0) ? { return state; };
+    (code == 10) ? { return LexerState(source = state.source, offset = state.offset + 1, line = state.line + 1, column = 1); };
+    return LexerState(source = state.source, offset = state.offset + 1, line = state.line, column = state.column + 1);
+};
+
+export const advanceByte = (state: LexerState): LexerState => {
+    return LexerState(source = state.source, offset = state.offset + 1, line = state.line, column = state.column + 1);
+};
+
+export const advanceLineByte = (state: LexerState): LexerState => {
+    return LexerState(source = state.source, offset = state.offset + 1, line = state.line + 1, column = 1);
+};
+
+export const skipTrivia = (state: LexerState): LexerState => {
+    let cursor = state;
+    let running: Bool = true;
+    loop {
+        (!running) ? { break; };
+        const code = currentCode(state = cursor);
+        (code == 32 || code == 9 || code == 13 || code == 10) ? {
+            cursor = advance(state = cursor);
+            continue;
+        };
+        (code == 47) ? {
+            const nextText = strSliceBytes(s = cursor.source, start = cursor.offset, end = cursor.offset + 2);
+            (strEqual(a = nextText, b = "//")) ? {
+                cursor = advance(state = advance(state = cursor));
+                loop {
+                    (cursor.offset >= strByteLen(s = cursor.source)) ? { break; };
+                    const lineByte = strSliceBytes(s = cursor.source, start = cursor.offset, end = cursor.offset + 1);
+                    (strEqual(a = lineByte, b = "\n")) ? {
+                        cursor = advanceLineByte(state = cursor);
+                        break;
+                    };
+                    cursor = advanceByte(state = cursor);
+                };
+                continue;
+            };
+        };
+        running = false;
+    };
+    return cursor;
+};
+
+export const scanWhileIdent = (state: LexerState): LexerState => {
+    let cursor = state;
+    loop {
+        const code = currentCode(state = cursor);
+        (!isIdentContinue(code = code)) ? { break; };
+        cursor = advance(state = cursor);
+    };
+    return cursor;
+};
+
+export const scanWhileDigit = (state: LexerState): LexerState => {
+    let cursor = state;
+    loop {
+        const code = currentCode(state = cursor);
+        (!isDigit(code = code)) ? { break; };
+        cursor = advance(state = cursor);
+    };
+    return cursor;
+};
+
+export const scanStringSlow = (state: LexerState): LexerState => {
+    let cursor = advance(state = state);
+    let escaped: Bool = false;
+    loop {
+        const code = currentCode(state = cursor);
+        (code == 0) ? { break; };
+        (!escaped && code == 34) ? {
+            cursor = advance(state = cursor);
+            break;
+        };
+        escaped = !escaped && code == 92;
+        cursor = advance(state = cursor);
+    };
+    return cursor;
+};
+
+export const isEscapedQuote = (source: Str, quoteOffset: I64, stringStart: I64): Bool => {
+    let cursor = quoteOffset - 1;
+    let escaped: Bool = false;
+    loop {
+        (cursor < stringStart) ? { break; };
+        const previous = strSliceBytes(s = source, start = cursor, end = cursor + 1);
+        (!strEqual(a = previous, b = "\\")) ? { break; };
+        escaped = !escaped;
+        cursor = cursor - 1;
+    };
+    return escaped;
+};
+
+export const scanString = (state: LexerState): LexerState => {
+    const length = strByteLen(s = state.source);
+    const stringStart = state.offset + 1;
+    let cursorOffset = stringStart;
+    loop {
+        (cursorOffset >= length) ? {
+            return LexerState(source = state.source, offset = length, line = state.line, column = state.column + (length - state.offset));
+        };
+        const suffix = strSliceBytes(s = state.source, start = cursorOffset, end = length);
+        const quoteRelative = strIndexOf(s = suffix, needle = "\"");
+        const newlineRelative = strIndexOf(s = suffix, needle = "\n");
+        (newlineRelative >= 0 && (quoteRelative < 0 || newlineRelative < quoteRelative)) ? {
+            return scanStringSlow(state = state);
+        };
+        (quoteRelative < 0) ? {
+            return LexerState(source = state.source, offset = length, line = state.line, column = state.column + (length - state.offset));
+        };
+        const quoteOffset = cursorOffset + quoteRelative;
+        (!isEscapedQuote(source = state.source, quoteOffset = quoteOffset, stringStart = stringStart)) ? {
+            const endOffset = quoteOffset + 1;
+            return LexerState(source = state.source, offset = endOffset, line = state.line, column = state.column + (endOffset - state.offset));
+        };
+        cursorOffset = quoteOffset + 1;
+    };
+    return scanStringSlow(state = state);
+};
+
+export const classifyIdentifier = (text: Str, firstCode: I32): I32 => {
+    (strEqual(a = text, b = "from")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "import")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "export")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "struct")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "type")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "const")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "let")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "loop")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "break")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "continue")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "return")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "true")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "false")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "extern")) ? { return tokenKeyword; };
+    (strEqual(a = text, b = "declare")) ? { return tokenKeyword; };
+    return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier;
+};
+
+export const makeLexerToken = (kind: I32, text: Str, start: I64, end: I64, line: I64, column: I64): Token => {
+    const span = makeSpan(start = start, end = end, line = line, column = column);
+    return makeToken(kind = kind, text = text, span = span);
+};
+
+export const placeholderToken = (state: LexerState): Token => {
+    return eofToken(offset = state.offset, line = state.line, column = state.column);
+};
+
+export const makeTokenResult = (token: Token, next: LexerState): TokenResult => {
+    return TokenResult(token = token, next = next);
+};
+
+export const classifySingleByte = (code: I32): I32 => {
+    (isAlpha(code = code)) ? { return tokenIdentifier; };
+    (isDigit(code = code)) ? { return tokenInteger; };
+    (code == 34) ? { return tokenString; };
+    (code == 0) ? { return tokenEof; };
+    (code == 40) ? { return tokenSymbol; };
+    (code == 41) ? { return tokenSymbol; };
+    (code == 123) ? { return tokenSymbol; };
+    (code == 125) ? { return tokenSymbol; };
+    (code == 91) ? { return tokenSymbol; };
+    (code == 93) ? { return tokenSymbol; };
+    (code == 59) ? { return tokenSymbol; };
+    (code == 58) ? { return tokenSymbol; };
+    (code == 60) ? { return tokenSymbol; };
+    (code == 44) ? { return tokenSymbol; };
+    (code == 46) ? { return tokenSymbol; };
+    (code == 61) ? { return tokenSymbol; };
+    (code == 62) ? { return tokenSymbol; };
+    (code == 63) ? { return tokenSymbol; };
+    (code == 43) ? { return tokenSymbol; };
+    (code == 45) ? { return tokenSymbol; };
+    (code == 42) ? { return tokenSymbol; };
+    (code == 47) ? { return tokenSymbol; };
+    return tokenUnknown;
+};
+
+export const nextToken = (state: LexerState): Token => {
+    const result = readToken(state = state);
+    return result.token;
+};
+
+export const readToken = (state: LexerState): TokenResult => {
+    const cursor = skipTrivia(state = state);
+    const start = cursor.offset;
+    const line = cursor.line;
+    const column = cursor.column;
+    const code = currentCode(state = cursor);
+    (code == 0) ? { return makeTokenResult(token = eofToken(offset = start, line = line, column = column), next = cursor); };
+    (code == 33 || code == 38 || code == 60 || code == 61 || code == 62 || code == 124) ? {
+        const twoByteText = strSliceBytes(s = cursor.source, start = start, end = start + 2);
+        (strEqual(a = twoByteText, b = "!=") || strEqual(a = twoByteText, b = "&&") || strEqual(a = twoByteText, b = "<=") || strEqual(a = twoByteText, b = "==") || strEqual(a = twoByteText, b = ">=") || strEqual(a = twoByteText, b = "=>") || strEqual(a = twoByteText, b = "||")) ? {
+            const endState = advance(state = advance(state = cursor));
+            const token = makeLexerToken(kind = tokenSymbol, text = twoByteText, start = start, end = endState.offset, line = line, column = column);
+            return makeTokenResult(token = token, next = endState);
+        };
+    };
+    (isAlpha(code = code)) ? {
+        const endState = scanWhileIdent(state = cursor);
+        const text = strSliceBytes(s = cursor.source, start = start, end = endState.offset);
+        const token = makeLexerToken(kind = classifyIdentifier(text = text, firstCode = code), text = text, start = start, end = endState.offset, line = line, column = column);
+        return makeTokenResult(token = token, next = endState);
+    };
+    (isDigit(code = code)) ? {
+        const endState = scanWhileDigit(state = cursor);
+        const text = strSliceBytes(s = cursor.source, start = start, end = endState.offset);
+        const token = makeLexerToken(kind = tokenInteger, text = text, start = start, end = endState.offset, line = line, column = column);
+        return makeTokenResult(token = token, next = endState);
+    };
+    (code == 34) ? {
+        const endState = scanString(state = cursor);
+        const text = strSliceBytes(s = cursor.source, start = start, end = endState.offset);
+        const token = makeLexerToken(kind = tokenString, text = text, start = start, end = endState.offset, line = line, column = column);
+        return makeTokenResult(token = token, next = endState);
+    };
+    const nextState = advance(state = cursor);
+    const text = strSliceBytes(s = cursor.source, start = start, end = nextState.offset);
+    const token = makeLexerToken(kind = classifySingleByte(code = code), text = text, start = start, end = nextState.offset, line = line, column = column);
+    return makeTokenResult(token = token, next = nextState);
+};

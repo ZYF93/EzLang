@@ -1,0 +1,792 @@
+// EzLang 自举前端：最小语义分析入口
+
+from "./parser.ez" import { ParseResult, ParserState, newParser, parseDeclaration };
+from "./ast.ez" import { astExternDecl, astImportDecl, astModule, astStructDecl, astTypeDecl };
+from "./diagnostic.ez" import { Diagnostic, diagnosticError };
+from "./symbols.ez" import { Symbol, SymbolTable, addSymbol, emptySymbol, emptySymbolTable, findSymbol, symbolConst, symbolFieldTypeName, symbolFromParse, symbolHasField, symbolHasLocal, symbolHasParam, symbolLocalTypeName, symbolMissing, symbolParamTypeName, symbolStruct };
+from "./token.ez" import { SourceSpan, makeSpan, tokenEof };
+from "std/collections" import { dictHas, listPush };
+from "std/fmt" import { format };
+from "std/str" import { strContains, strEqual, strSplit };
+
+export struct AnalyzeResult {
+    symbols: SymbolTable;
+    errorCount: I32;
+    diagnostics: List<Diagnostic>;
+    firstErrorMessage: Str;
+    firstErrorSpan: SourceSpan;
+    secondErrorMessage: Str;
+    secondErrorSpan: SourceSpan;
+};
+
+export const makeAnalyzeResult = (symbols: SymbolTable, errorCount: I32, diagnostics: List<Diagnostic>, firstErrorMessage: Str, firstErrorSpan: SourceSpan, secondErrorMessage: Str, secondErrorSpan: SourceSpan): AnalyzeResult => {
+    return AnalyzeResult(symbols = symbols, errorCount = errorCount, diagnostics = diagnostics, firstErrorMessage = firstErrorMessage, firstErrorSpan = firstErrorSpan, secondErrorMessage = secondErrorMessage, secondErrorSpan = secondErrorSpan);
+};
+
+export const builtinTypesText = (): Str => {
+    return "|I8|I32|I64|U8|U32|U64|F32|F64|Str|Bool|Void|Vec|List|Dict|Meta|Date|Error|Blob|";
+};
+
+export const isTypeNameVisible = (visibleTypesText: Str, name: Str): Bool => {
+    return strContains(s = visibleTypesText, needle = format(template = "|{}|", args = [name]));
+};
+
+export const isIntegerTypeName = (name: Str): Bool => {
+    return strEqual(a = name, b = "I8") || strEqual(a = name, b = "I32") || strEqual(a = name, b = "I64") || strEqual(a = name, b = "U8") || strEqual(a = name, b = "U32") || strEqual(a = name, b = "U64");
+};
+
+export const constructFieldTypeMatches = (expected: Str, actual: Str): Bool => {
+    (strEqual(a = expected, b = actual)) ? { return true; };
+    (strEqual(a = actual, b = "I32") && isIntegerTypeName(name = expected)) ? { return true; };
+    return false;
+};
+
+export const resolveCallValueTypeName = (symbols: SymbolTable, typeName: Str): Str => {
+    (strContains(s = typeName, needle = "call:")) ? {
+        const callParts = strSplit(s = typeName, sep = ":");
+        (callParts.length > 1) ? {
+            const callSymbol = findSymbol(table = symbols, name = callParts[1]);
+            (callSymbol.kind == symbolConst && !strEqual(a = callSymbol.returnTypeName, b = "")) ? { return callSymbol.returnTypeName; };
+        };
+    };
+    return typeName;
+};
+
+export const resolvedConstructFieldTypeMatches = (symbols: SymbolTable, expected: Str, actual: Str): Bool => {
+    (constructFieldTypeMatches(expected = expected, actual = actual)) ? { return true; };
+    (strEqual(a = actual, b = "Str") || strEqual(a = actual, b = "I32") || strEqual(a = actual, b = "Bool")) ? { return false; };
+    return constructFieldTypeMatches(expected = expected, actual = resolveCallValueTypeName(symbols = symbols, typeName = actual));
+};
+
+export const analyzeTopLevel = (source: Str): AnalyzeResult => {
+    let parser = newParser(source = source);
+    let symbols = emptySymbolTable();
+    let importedNamesText: Str = "|";
+    let visibleTypesText: Str = builtinTypesText();
+    let errors: I32 = 0;
+    let diagnostics: List<Diagnostic> = [];
+    let diagnosticCount: I32 = 0;
+    let firstErrorMessage: Str = "";
+    let firstErrorSpan = makeSpan(start = 0, end = 0, line = 1, column = 1);
+    let secondErrorMessage: Str = "";
+    let secondErrorSpan = makeSpan(start = 0, end = 0, line = 1, column = 1);
+    loop {
+        (parser.current.kind == tokenEof) ? { break; };
+        const parsed = parseDeclaration(state = parser);
+        (!parsed.ok) ? {
+            errors = errors + 1;
+            const errorSpan = parsed.node.span;
+            listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "invalid declaration", span = errorSpan));
+            diagnosticCount = diagnosticCount + 1;
+            (diagnosticCount == 1) ? {
+                firstErrorMessage = "invalid declaration";
+                firstErrorSpan = errorSpan;
+            };
+            (diagnosticCount == 2) ? {
+                secondErrorMessage = "invalid declaration";
+                secondErrorSpan = errorSpan;
+            };
+        };
+        (parsed.ok && parsed.node.kind == astImportDecl) ? {
+            importedNamesText = format(template = "{}{}", args = [importedNamesText, parsed.fieldNamesText]);
+            visibleTypesText = format(template = "{}{}", args = [visibleTypesText, parsed.fieldNamesText]);
+        };
+        (parsed.ok && parsed.node.kind != astModule && parsed.node.kind != astImportDecl && parsed.node.kind != astExternDecl) ? {
+            const parsedSymbol = symbolFromParse(result = parsed);
+            let declarationTypesText = visibleTypesText;
+            (parsed.node.kind == astStructDecl || parsed.node.kind == astTypeDecl) ? {
+                declarationTypesText = format(template = "{}{}|", args = [declarationTypesText, parsed.node.name]);
+            };
+            errors = errors + parsed.duplicateMemberCount;
+            let duplicateMemberCursor: I32 = 0;
+            loop {
+                (duplicateMemberCursor >= parsed.duplicateMemberCount) ? { break; };
+                const duplicateMemberSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "duplicate member", span = duplicateMemberSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "duplicate member";
+                    firstErrorSpan = duplicateMemberSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "duplicate member";
+                    secondErrorSpan = duplicateMemberSpan;
+                };
+                duplicateMemberCursor = duplicateMemberCursor + 1;
+            };
+            (findSymbol(table = symbols, name = parsed.node.name).kind != symbolMissing) ? {
+                errors = errors + 1;
+                const duplicateSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "duplicate symbol", span = duplicateSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "duplicate symbol";
+                    firstErrorSpan = duplicateSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "duplicate symbol";
+                    secondErrorSpan = duplicateSpan;
+                };
+            };
+            (!strEqual(a = parsed.returnIdentifierName, b = "") && strEqual(a = parsed.returnGroupSide, b = "identifier") && !symbolHasParam(symbol = parsedSymbol, name = parsed.returnIdentifierName) && !symbolHasLocal(symbol = parsedSymbol, name = parsed.returnIdentifierName) && !strContains(s = importedNamesText, needle = format(template = "|{}|", args = [parsed.returnIdentifierName])) && findSymbol(table = symbols, name = parsed.returnIdentifierName).kind == symbolMissing) ? {
+                errors = errors + 1;
+                const undefinedIdentifierSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "undefined identifier", span = undefinedIdentifierSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "undefined identifier";
+                    firstErrorSpan = undefinedIdentifierSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "undefined identifier";
+                    secondErrorSpan = undefinedIdentifierSpan;
+                };
+            };
+            (!strEqual(a = parsed.returnTypeName, b = "") && !strEqual(a = parsed.returnIdentifierName, b = "") && strEqual(a = parsed.returnGroupSide, b = "identifier") && symbolHasLocal(symbol = parsedSymbol, name = parsed.returnIdentifierName)) ? {
+                const returnLocalTypeName = symbolLocalTypeName(symbol = parsedSymbol, name = parsed.returnIdentifierName);
+                (!strEqual(a = returnLocalTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = returnLocalTypeName)) ? {
+                    errors = errors + 1;
+                    const returnLocalTypeMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnLocalTypeMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "return type mismatch";
+                        firstErrorSpan = returnLocalTypeMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "return type mismatch";
+                        secondErrorSpan = returnLocalTypeMismatchSpan;
+                    };
+                };
+            };
+            (!strEqual(a = parsed.returnTypeName, b = "") && !strEqual(a = parsed.returnIdentifierName, b = "") && strEqual(a = parsed.returnGroupSide, b = "identifier") && symbolHasParam(symbol = parsedSymbol, name = parsed.returnIdentifierName)) ? {
+                const returnParamTypeName = symbolParamTypeName(symbol = parsedSymbol, name = parsed.returnIdentifierName);
+                (!strEqual(a = returnParamTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = returnParamTypeName)) ? {
+                    errors = errors + 1;
+                    const returnParamTypeMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnParamTypeMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "return type mismatch";
+                        firstErrorSpan = returnParamTypeMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "return type mismatch";
+                        secondErrorSpan = returnParamTypeMismatchSpan;
+                    };
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "member") && !strEqual(a = parsed.returnLeftIdentifierName, b = "") && !strEqual(a = parsed.returnMemberName, b = "") && symbolHasParam(symbol = parsedSymbol, name = parsed.returnLeftIdentifierName)) ? {
+                const targetTypeName = symbolParamTypeName(symbol = parsedSymbol, name = parsed.returnLeftIdentifierName);
+                const targetSymbol = findSymbol(table = symbols, name = targetTypeName);
+                (targetSymbol.kind == symbolStruct && !symbolHasField(symbol = targetSymbol, name = parsed.returnMemberName)) ? {
+                    errors = errors + 1;
+                    const unknownFieldSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "unknown field", span = unknownFieldSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "unknown field";
+                        firstErrorSpan = unknownFieldSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "unknown field";
+                        secondErrorSpan = unknownFieldSpan;
+                    };
+                };
+                (targetSymbol.kind == symbolStruct && symbolHasField(symbol = targetSymbol, name = parsed.returnMemberName) && !strEqual(a = parsed.returnTypeName, b = "")) ? {
+                    const returnParamFieldTypeName = symbolFieldTypeName(symbol = targetSymbol, name = parsed.returnMemberName);
+                    (!strEqual(a = returnParamFieldTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = returnParamFieldTypeName)) ? {
+                        errors = errors + 1;
+                        const returnParamFieldTypeMismatchSpan = parsed.node.span;
+                        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnParamFieldTypeMismatchSpan));
+                        diagnosticCount = diagnosticCount + 1;
+                        (diagnosticCount == 1) ? {
+                            firstErrorMessage = "return type mismatch";
+                            firstErrorSpan = returnParamFieldTypeMismatchSpan;
+                        };
+                        (diagnosticCount == 2) ? {
+                            secondErrorMessage = "return type mismatch";
+                            secondErrorSpan = returnParamFieldTypeMismatchSpan;
+                        };
+                    };
+                };
+                (!strEqual(a = targetTypeName, b = "") && targetSymbol.kind != symbolStruct && isTypeNameVisible(visibleTypesText = declarationTypesText, name = targetTypeName)) ? {
+                    errors = errors + 1;
+                    const nonMemberSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "non-member field", span = nonMemberSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "non-member field";
+                        firstErrorSpan = nonMemberSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "non-member field";
+                        secondErrorSpan = nonMemberSpan;
+                    };
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "member") && !strEqual(a = parsed.returnLeftIdentifierName, b = "") && !strEqual(a = parsed.returnMemberName, b = "") && symbolHasLocal(symbol = parsedSymbol, name = parsed.returnLeftIdentifierName)) ? {
+                const targetTypeName = symbolLocalTypeName(symbol = parsedSymbol, name = parsed.returnLeftIdentifierName);
+                const targetSymbol = findSymbol(table = symbols, name = targetTypeName);
+                (targetSymbol.kind == symbolStruct && !symbolHasField(symbol = targetSymbol, name = parsed.returnMemberName)) ? {
+                    errors = errors + 1;
+                    const unknownFieldSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "unknown field", span = unknownFieldSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "unknown field";
+                        firstErrorSpan = unknownFieldSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "unknown field";
+                        secondErrorSpan = unknownFieldSpan;
+                    };
+                };
+                (targetSymbol.kind == symbolStruct && symbolHasField(symbol = targetSymbol, name = parsed.returnMemberName) && !strEqual(a = parsed.returnTypeName, b = "")) ? {
+                    const returnLocalFieldTypeName = symbolFieldTypeName(symbol = targetSymbol, name = parsed.returnMemberName);
+                    (!strEqual(a = returnLocalFieldTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = returnLocalFieldTypeName)) ? {
+                        errors = errors + 1;
+                        const returnLocalFieldTypeMismatchSpan = parsed.node.span;
+                        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnLocalFieldTypeMismatchSpan));
+                        diagnosticCount = diagnosticCount + 1;
+                        (diagnosticCount == 1) ? {
+                            firstErrorMessage = "return type mismatch";
+                            firstErrorSpan = returnLocalFieldTypeMismatchSpan;
+                        };
+                        (diagnosticCount == 2) ? {
+                            secondErrorMessage = "return type mismatch";
+                            secondErrorSpan = returnLocalFieldTypeMismatchSpan;
+                        };
+                    };
+                };
+                (!strEqual(a = targetTypeName, b = "") && targetSymbol.kind != symbolStruct && isTypeNameVisible(visibleTypesText = declarationTypesText, name = targetTypeName)) ? {
+                    errors = errors + 1;
+                    const nonMemberSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "non-member field", span = nonMemberSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "non-member field";
+                        firstErrorSpan = nonMemberSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "non-member field";
+                        secondErrorSpan = nonMemberSpan;
+                    };
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "construct") && !strEqual(a = parsed.returnConstructName, b = "")) ? {
+                const constructSymbol = findSymbol(table = symbols, name = parsed.returnConstructName);
+                (constructSymbol.kind == symbolStruct) ? {
+                    (!strEqual(a = parsed.returnTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = parsed.returnConstructName)) ? {
+                        errors = errors + 1;
+                        const returnConstructTypeMismatchSpan = parsed.node.span;
+                        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnConstructTypeMismatchSpan));
+                        diagnosticCount = diagnosticCount + 1;
+                        (diagnosticCount == 1) ? {
+                            firstErrorMessage = "return type mismatch";
+                            firstErrorSpan = returnConstructTypeMismatchSpan;
+                        };
+                        (diagnosticCount == 2) ? {
+                            secondErrorMessage = "return type mismatch";
+                            secondErrorSpan = returnConstructTypeMismatchSpan;
+                        };
+                    };
+                    const constructFieldNames = strSplit(s = parsed.returnConstructFieldNamesText, sep = "|");
+                    let constructFieldIndex: I64 = 0;
+                    loop {
+                        (constructFieldIndex >= constructFieldNames.length) ? { break; };
+                        const constructFieldName = constructFieldNames[constructFieldIndex];
+                        (!strEqual(a = constructFieldName, b = "") && !symbolHasField(symbol = constructSymbol, name = constructFieldName)) ? {
+                            errors = errors + 1;
+                            const unknownConstructFieldSpan = parsed.node.span;
+                            listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "unknown construct field", span = unknownConstructFieldSpan));
+                            diagnosticCount = diagnosticCount + 1;
+                            (diagnosticCount == 1) ? {
+                                firstErrorMessage = "unknown construct field";
+                                firstErrorSpan = unknownConstructFieldSpan;
+                            };
+                            (diagnosticCount == 2) ? {
+                                secondErrorMessage = "unknown construct field";
+                                secondErrorSpan = unknownConstructFieldSpan;
+                            };
+                        };
+                        (!strEqual(a = constructFieldName, b = "") && symbolHasField(symbol = constructSymbol, name = constructFieldName) && dictHas<Str, Str>(this = #parsed.returnConstructFieldTypes, key = constructFieldName)) ? {
+                            const expectedConstructFieldType = symbolFieldTypeName(symbol = constructSymbol, name = constructFieldName);
+                            const rawConstructFieldType = parsed.returnConstructFieldTypes[constructFieldName];
+                            (!strEqual(a = expectedConstructFieldType, b = "") && !resolvedConstructFieldTypeMatches(symbols = symbols, expected = expectedConstructFieldType, actual = rawConstructFieldType)) ? {
+                                errors = errors + 1;
+                                const constructFieldTypeMismatchSpan = parsed.node.span;
+                                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "construct field type mismatch", span = constructFieldTypeMismatchSpan));
+                                diagnosticCount = diagnosticCount + 1;
+                                (diagnosticCount == 1) ? {
+                                    firstErrorMessage = "construct field type mismatch";
+                                    firstErrorSpan = constructFieldTypeMismatchSpan;
+                                };
+                                (diagnosticCount == 2) ? {
+                                    secondErrorMessage = "construct field type mismatch";
+                                    secondErrorSpan = constructFieldTypeMismatchSpan;
+                                };
+                            };
+                        };
+                        constructFieldIndex = constructFieldIndex + 1;
+                    };
+                };
+            };
+            (!strEqual(a = parsed.returnTypeName, b = "") && strEqual(a = parsed.returnGroupSide, b = "string") && !strEqual(a = parsed.returnTypeName, b = "Str")) ? {
+                errors = errors + 1;
+                const returnTypeMismatchSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnTypeMismatchSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "return type mismatch";
+                    firstErrorSpan = returnTypeMismatchSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "return type mismatch";
+                    secondErrorSpan = returnTypeMismatchSpan;
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "branch") && !strEqual(a = parsed.returnThenIntegerText, b = "") && !strEqual(a = parsed.returnElseIntegerText, b = "") && !constructFieldTypeMatches(expected = parsed.returnThenIntegerText, actual = parsed.returnElseIntegerText)) ? {
+                errors = errors + 1;
+                const branchTypeMismatchSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "branch type mismatch", span = branchTypeMismatchSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "branch type mismatch";
+                    firstErrorSpan = branchTypeMismatchSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "branch type mismatch";
+                    secondErrorSpan = branchTypeMismatchSpan;
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "ternary") && !strEqual(a = parsed.returnTypeName, b = "") && !strEqual(a = parsed.returnThenIntegerText, b = "") && !strEqual(a = parsed.returnElseIntegerText, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = "I32")) ? {
+                errors = errors + 1;
+                const branchReturnTypeMismatchSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = branchReturnTypeMismatchSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "return type mismatch";
+                    firstErrorSpan = branchReturnTypeMismatchSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "return type mismatch";
+                    secondErrorSpan = branchReturnTypeMismatchSpan;
+                };
+            };
+            let hasUndefinedLocalType = false;
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_type_names__")) ? {
+                const localTypeNames = strSplit(s = parsed.localTypes["__local_type_names__"], sep = "|");
+                let localTypeIndex: I64 = 0;
+                loop {
+                    (localTypeIndex >= localTypeNames.length) ? { break; };
+                    const localTypeName = localTypeNames[localTypeIndex];
+                    (!strEqual(a = localTypeName, b = "") && !isTypeNameVisible(visibleTypesText = declarationTypesText, name = localTypeName)) ? {
+                        hasUndefinedLocalType = true;
+                        errors = errors + 1;
+                        const undefinedLocalTypeSpan = parsed.node.span;
+                        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "undefined type", span = undefinedLocalTypeSpan));
+                        diagnosticCount = diagnosticCount + 1;
+                        (diagnosticCount == 1) ? {
+                            firstErrorMessage = "undefined type";
+                            firstErrorSpan = undefinedLocalTypeSpan;
+                        };
+                        (diagnosticCount == 2) ? {
+                            secondErrorMessage = "undefined type";
+                            secondErrorSpan = undefinedLocalTypeSpan;
+                        };
+                    };
+                    localTypeIndex = localTypeIndex + 1;
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_type_mismatch__")) ? {
+                (!hasUndefinedLocalType || dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_builtin_type_mismatch__")) ? {
+                    errors = errors + 1;
+                    const localInitMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "local init type mismatch", span = localInitMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "local init type mismatch";
+                        firstErrorSpan = localInitMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "local init type mismatch";
+                        secondErrorSpan = localInitMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_call_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_call_expected_types__")) ? {
+                const localInitCallNames = strSplit(s = parsed.localTypes["__local_init_call_names__"], sep = "|");
+                const localInitCallExpectedTypes = strSplit(s = parsed.localTypes["__local_init_call_expected_types__"], sep = "|");
+                let localInitCallIndex: I64 = 0;
+                let hasLocalInitCallMismatch = false;
+                loop {
+                    (localInitCallIndex >= localInitCallNames.length || localInitCallIndex >= localInitCallExpectedTypes.length) ? { break; };
+                    const localInitCallName = localInitCallNames[localInitCallIndex];
+                    const localInitCallExpectedType = localInitCallExpectedTypes[localInitCallIndex];
+                    (!strEqual(a = localInitCallName, b = "") && !strEqual(a = localInitCallExpectedType, b = "")) ? {
+                        const localInitCallSymbol = findSymbol(table = symbols, name = localInitCallName);
+                        (localInitCallSymbol.kind == symbolConst && !strEqual(a = localInitCallSymbol.returnTypeName, b = "") && !constructFieldTypeMatches(expected = localInitCallExpectedType, actual = localInitCallSymbol.returnTypeName)) ? {
+                            hasLocalInitCallMismatch = true;
+                        };
+                    };
+                    localInitCallIndex = localInitCallIndex + 1;
+                };
+                (hasLocalInitCallMismatch) ? {
+                    errors = errors + 1;
+                    const localInitCallMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "local init type mismatch", span = localInitCallMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "local init type mismatch";
+                        firstErrorSpan = localInitCallMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "local init type mismatch";
+                        secondErrorSpan = localInitCallMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_construct_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_construct_field_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__local_init_construct_field_types__")) ? {
+                const localInitConstructNames = strSplit(s = parsed.localTypes["__local_init_construct_names__"], sep = "|");
+                const localInitConstructFieldNames = strSplit(s = parsed.localTypes["__local_init_construct_field_names__"], sep = "|");
+                const localInitConstructFieldTypes = strSplit(s = parsed.localTypes["__local_init_construct_field_types__"], sep = "|");
+                let localInitConstructIndex: I64 = 0;
+                let hasLocalInitConstructFieldMismatch = false;
+                loop {
+                    (localInitConstructIndex >= localInitConstructNames.length || localInitConstructIndex >= localInitConstructFieldNames.length || localInitConstructIndex >= localInitConstructFieldTypes.length) ? { break; };
+                    const localInitConstructName = localInitConstructNames[localInitConstructIndex];
+                    const localInitConstructFieldName = localInitConstructFieldNames[localInitConstructIndex];
+                    const localInitConstructFieldType = localInitConstructFieldTypes[localInitConstructIndex];
+                    (!strEqual(a = localInitConstructName, b = "") && !strEqual(a = localInitConstructFieldName, b = "") && !strEqual(a = localInitConstructFieldType, b = "")) ? {
+                        const localInitConstructSymbol = findSymbol(table = symbols, name = localInitConstructName);
+                        (localInitConstructSymbol.kind == symbolStruct && symbolHasField(symbol = localInitConstructSymbol, name = localInitConstructFieldName)) ? {
+                            const expectedLocalInitConstructFieldType = symbolFieldTypeName(symbol = localInitConstructSymbol, name = localInitConstructFieldName);
+                            (!strEqual(a = expectedLocalInitConstructFieldType, b = "") && !resolvedConstructFieldTypeMatches(symbols = symbols, expected = expectedLocalInitConstructFieldType, actual = localInitConstructFieldType)) ? {
+                                hasLocalInitConstructFieldMismatch = true;
+                            };
+                        };
+                    };
+                    localInitConstructIndex = localInitConstructIndex + 1;
+                };
+                (hasLocalInitConstructFieldMismatch) ? {
+                    errors = errors + 1;
+                    const localInitConstructFieldMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "construct field type mismatch", span = localInitConstructFieldMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "construct field type mismatch";
+                        firstErrorSpan = localInitConstructFieldMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "construct field type mismatch";
+                        secondErrorSpan = localInitConstructFieldMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_type_mismatch__")) ? {
+                errors = errors + 1;
+                const assignMismatchSpan = parsed.node.span;
+                listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "assign type mismatch", span = assignMismatchSpan));
+                diagnosticCount = diagnosticCount + 1;
+                (diagnosticCount == 1) ? {
+                    firstErrorMessage = "assign type mismatch";
+                    firstErrorSpan = assignMismatchSpan;
+                };
+                (diagnosticCount == 2) ? {
+                    secondErrorMessage = "assign type mismatch";
+                    secondErrorSpan = assignMismatchSpan;
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_call_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_call_expected_types__")) ? {
+                const assignCallNames = strSplit(s = parsed.localTypes["__assign_call_names__"], sep = "|");
+                const assignCallExpectedTypes = strSplit(s = parsed.localTypes["__assign_call_expected_types__"], sep = "|");
+                let assignCallIndex: I64 = 0;
+                let hasAssignCallMismatch = false;
+                loop {
+                    (assignCallIndex >= assignCallNames.length || assignCallIndex >= assignCallExpectedTypes.length) ? { break; };
+                    const assignCallName = assignCallNames[assignCallIndex];
+                    const assignCallExpectedType = assignCallExpectedTypes[assignCallIndex];
+                    (!strEqual(a = assignCallName, b = "") && !strEqual(a = assignCallExpectedType, b = "")) ? {
+                        const assignCallSymbol = findSymbol(table = symbols, name = assignCallName);
+                        (assignCallSymbol.kind == symbolConst && !strEqual(a = assignCallSymbol.returnTypeName, b = "") && !constructFieldTypeMatches(expected = assignCallExpectedType, actual = assignCallSymbol.returnTypeName)) ? {
+                            hasAssignCallMismatch = true;
+                        };
+                    };
+                    assignCallIndex = assignCallIndex + 1;
+                };
+                (hasAssignCallMismatch) ? {
+                    errors = errors + 1;
+                    const assignCallMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "assign type mismatch", span = assignCallMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "assign type mismatch";
+                        firstErrorSpan = assignCallMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "assign type mismatch";
+                        secondErrorSpan = assignCallMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_construct_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_construct_field_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__assign_construct_field_types__")) ? {
+                const assignConstructNames = strSplit(s = parsed.localTypes["__assign_construct_names__"], sep = "|");
+                const assignConstructFieldNames = strSplit(s = parsed.localTypes["__assign_construct_field_names__"], sep = "|");
+                const assignConstructFieldTypes = strSplit(s = parsed.localTypes["__assign_construct_field_types__"], sep = "|");
+                let assignConstructIndex: I64 = 0;
+                let hasAssignConstructFieldMismatch = false;
+                loop {
+                    (assignConstructIndex >= assignConstructNames.length || assignConstructIndex >= assignConstructFieldNames.length || assignConstructIndex >= assignConstructFieldTypes.length) ? { break; };
+                    const assignConstructName = assignConstructNames[assignConstructIndex];
+                    const assignConstructFieldName = assignConstructFieldNames[assignConstructIndex];
+                    const assignConstructFieldType = assignConstructFieldTypes[assignConstructIndex];
+                    (!strEqual(a = assignConstructName, b = "") && !strEqual(a = assignConstructFieldName, b = "") && !strEqual(a = assignConstructFieldType, b = "")) ? {
+                        const assignConstructSymbol = findSymbol(table = symbols, name = assignConstructName);
+                        (assignConstructSymbol.kind == symbolStruct && symbolHasField(symbol = assignConstructSymbol, name = assignConstructFieldName)) ? {
+                            const expectedAssignConstructFieldType = symbolFieldTypeName(symbol = assignConstructSymbol, name = assignConstructFieldName);
+                            (!strEqual(a = expectedAssignConstructFieldType, b = "") && !resolvedConstructFieldTypeMatches(symbols = symbols, expected = expectedAssignConstructFieldType, actual = assignConstructFieldType)) ? {
+                                hasAssignConstructFieldMismatch = true;
+                            };
+                        };
+                    };
+                    assignConstructIndex = assignConstructIndex + 1;
+                };
+                (hasAssignConstructFieldMismatch) ? {
+                    errors = errors + 1;
+                    const assignConstructFieldMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "construct field type mismatch", span = assignConstructFieldMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "construct field type mismatch";
+                        firstErrorSpan = assignConstructFieldMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "construct field type mismatch";
+                        secondErrorSpan = assignConstructFieldMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__return_call_construct_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__return_call_construct_field_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__return_call_construct_field_types__")) ? {
+                const returnCallConstructNames = strSplit(s = parsed.localTypes["__return_call_construct_names__"], sep = "|");
+                const returnCallConstructFieldNames = strSplit(s = parsed.localTypes["__return_call_construct_field_names__"], sep = "|");
+                const returnCallConstructFieldTypes = strSplit(s = parsed.localTypes["__return_call_construct_field_types__"], sep = "|");
+                let returnCallConstructIndex: I64 = 0;
+                let hasReturnCallConstructFieldMismatch = false;
+                loop {
+                    (returnCallConstructIndex >= returnCallConstructNames.length || returnCallConstructIndex >= returnCallConstructFieldNames.length || returnCallConstructIndex >= returnCallConstructFieldTypes.length) ? { break; };
+                    const returnCallConstructName = returnCallConstructNames[returnCallConstructIndex];
+                    const returnCallConstructFieldName = returnCallConstructFieldNames[returnCallConstructIndex];
+                    const returnCallConstructFieldType = returnCallConstructFieldTypes[returnCallConstructIndex];
+                    (!strEqual(a = returnCallConstructName, b = "") && !strEqual(a = returnCallConstructFieldName, b = "") && !strEqual(a = returnCallConstructFieldType, b = "")) ? {
+                        const returnCallConstructSymbol = findSymbol(table = symbols, name = returnCallConstructName);
+                        (returnCallConstructSymbol.kind == symbolStruct && symbolHasField(symbol = returnCallConstructSymbol, name = returnCallConstructFieldName)) ? {
+                            const expectedReturnCallConstructFieldType = symbolFieldTypeName(symbol = returnCallConstructSymbol, name = returnCallConstructFieldName);
+                            (!strEqual(a = expectedReturnCallConstructFieldType, b = "") && !resolvedConstructFieldTypeMatches(symbols = symbols, expected = expectedReturnCallConstructFieldType, actual = returnCallConstructFieldType)) ? {
+                                hasReturnCallConstructFieldMismatch = true;
+                            };
+                        };
+                    };
+                    returnCallConstructIndex = returnCallConstructIndex + 1;
+                };
+                (hasReturnCallConstructFieldMismatch) ? {
+                    errors = errors + 1;
+                    const returnCallConstructFieldMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "construct field type mismatch", span = returnCallConstructFieldMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "construct field type mismatch";
+                        firstErrorSpan = returnCallConstructFieldMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "construct field type mismatch";
+                        secondErrorSpan = returnCallConstructFieldMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_construct_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_construct_field_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_construct_field_types__")) ? {
+                const statementCallConstructNames = strSplit(s = parsed.localTypes["__statement_call_construct_names__"], sep = "|");
+                const statementCallConstructFieldNames = strSplit(s = parsed.localTypes["__statement_call_construct_field_names__"], sep = "|");
+                const statementCallConstructFieldTypes = strSplit(s = parsed.localTypes["__statement_call_construct_field_types__"], sep = "|");
+                let statementCallConstructIndex: I64 = 0;
+                let hasStatementCallConstructFieldMismatch = false;
+                loop {
+                    (statementCallConstructIndex >= statementCallConstructNames.length || statementCallConstructIndex >= statementCallConstructFieldNames.length || statementCallConstructIndex >= statementCallConstructFieldTypes.length) ? { break; };
+                    const statementCallConstructName = statementCallConstructNames[statementCallConstructIndex];
+                    const statementCallConstructFieldName = statementCallConstructFieldNames[statementCallConstructIndex];
+                    const statementCallConstructFieldType = statementCallConstructFieldTypes[statementCallConstructIndex];
+                    (!strEqual(a = statementCallConstructName, b = "") && !strEqual(a = statementCallConstructFieldName, b = "") && !strEqual(a = statementCallConstructFieldType, b = "")) ? {
+                        const statementCallConstructSymbol = findSymbol(table = symbols, name = statementCallConstructName);
+                        (statementCallConstructSymbol.kind == symbolStruct && symbolHasField(symbol = statementCallConstructSymbol, name = statementCallConstructFieldName)) ? {
+                            const expectedStatementCallConstructFieldType = symbolFieldTypeName(symbol = statementCallConstructSymbol, name = statementCallConstructFieldName);
+                            (!strEqual(a = expectedStatementCallConstructFieldType, b = "") && !resolvedConstructFieldTypeMatches(symbols = symbols, expected = expectedStatementCallConstructFieldType, actual = statementCallConstructFieldType)) ? {
+                                hasStatementCallConstructFieldMismatch = true;
+                            };
+                        };
+                    };
+                    statementCallConstructIndex = statementCallConstructIndex + 1;
+                };
+                (hasStatementCallConstructFieldMismatch) ? {
+                    errors = errors + 1;
+                    const statementCallConstructFieldMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "construct field type mismatch", span = statementCallConstructFieldMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "construct field type mismatch";
+                        firstErrorSpan = statementCallConstructFieldMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "construct field type mismatch";
+                        secondErrorSpan = statementCallConstructFieldMismatchSpan;
+                    };
+                };
+            };
+            (dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_arg_names__") && dictHas<Str, Str>(this = #parsed.localTypes, key = "__statement_call_arg_types__")) ? {
+                const statementCallNames = strSplit(s = parsed.localTypes["__statement_call_names__"], sep = "|");
+                const statementCallArgNames = strSplit(s = parsed.localTypes["__statement_call_arg_names__"], sep = "|");
+                const statementCallArgTypes = strSplit(s = parsed.localTypes["__statement_call_arg_types__"], sep = "|");
+                let statementCallIndex: I64 = 0;
+                let hasStatementCallArgMismatch = false;
+                loop {
+                    (statementCallIndex >= statementCallNames.length || statementCallIndex >= statementCallArgNames.length || statementCallIndex >= statementCallArgTypes.length) ? { break; };
+                    const statementCallName = statementCallNames[statementCallIndex];
+                    const statementCallArgName = statementCallArgNames[statementCallIndex];
+                    const statementCallArgType = statementCallArgTypes[statementCallIndex];
+                    (!strEqual(a = statementCallName, b = "") && !strEqual(a = statementCallArgName, b = "") && !strEqual(a = statementCallArgType, b = "")) ? {
+                        const statementCallSymbol = findSymbol(table = symbols, name = statementCallName);
+                        (statementCallSymbol.kind == symbolConst && symbolHasParam(symbol = statementCallSymbol, name = statementCallArgName)) ? {
+                            const expectedStatementCallArgType = symbolParamTypeName(symbol = statementCallSymbol, name = statementCallArgName);
+                            let actualStatementCallArgType = statementCallArgType;
+                            (strContains(s = statementCallArgType, needle = "call:")) ? {
+                                const nestedStatementCallArgParts = strSplit(s = statementCallArgType, sep = ":");
+                                (nestedStatementCallArgParts.length > 1) ? {
+                                    const nestedStatementCallArgSymbol = findSymbol(table = symbols, name = nestedStatementCallArgParts[1]);
+                                    (nestedStatementCallArgSymbol.kind == symbolConst && !strEqual(a = nestedStatementCallArgSymbol.returnTypeName, b = "")) ? { actualStatementCallArgType = nestedStatementCallArgSymbol.returnTypeName; };
+                                };
+                            };
+                            (!strEqual(a = expectedStatementCallArgType, b = "") && !constructFieldTypeMatches(expected = expectedStatementCallArgType, actual = actualStatementCallArgType)) ? {
+                                hasStatementCallArgMismatch = true;
+                            };
+                        };
+                    };
+                    statementCallIndex = statementCallIndex + 1;
+                };
+                (hasStatementCallArgMismatch) ? {
+                    errors = errors + 1;
+                    const statementCallArgMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "call arg type mismatch", span = statementCallArgMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "call arg type mismatch";
+                        firstErrorSpan = statementCallArgMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "call arg type mismatch";
+                        secondErrorSpan = statementCallArgMismatchSpan;
+                    };
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "call") && !strEqual(a = parsed.returnTypeName, b = "") && !strEqual(a = parsed.returnCallName, b = "")) ? {
+                const returnCallSymbol = findSymbol(table = symbols, name = parsed.returnCallName);
+                (returnCallSymbol.kind == symbolConst && !strEqual(a = returnCallSymbol.returnTypeName, b = "") && !constructFieldTypeMatches(expected = parsed.returnTypeName, actual = returnCallSymbol.returnTypeName)) ? {
+                    errors = errors + 1;
+                    const returnCallTypeMismatchSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "return type mismatch", span = returnCallTypeMismatchSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "return type mismatch";
+                        firstErrorSpan = returnCallTypeMismatchSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "return type mismatch";
+                        secondErrorSpan = returnCallTypeMismatchSpan;
+                    };
+                };
+            };
+            (strEqual(a = parsed.returnGroupSide, b = "call") && !strEqual(a = parsed.returnCallName, b = "") && !strEqual(a = parsed.returnIdentifierName, b = "") && !strEqual(a = parsed.returnStringText, b = "")) ? {
+                const targetCallSymbol = findSymbol(table = symbols, name = parsed.returnCallName);
+                (targetCallSymbol.kind == symbolConst) ? {
+                    const callArgNames = strSplit(s = parsed.returnIdentifierName, sep = "|");
+                    const callArgTypes = strSplit(s = parsed.returnStringText, sep = "|");
+                    let callArgIndex: I64 = 0;
+                    let hasCallArgMismatch = false;
+                    loop {
+                        (callArgIndex >= callArgNames.length || callArgIndex >= callArgTypes.length) ? { break; };
+                        const callArgName = callArgNames[callArgIndex];
+                        const callArgType = callArgTypes[callArgIndex];
+                        (!strEqual(a = callArgName, b = "") && !strEqual(a = callArgType, b = "") && symbolHasParam(symbol = targetCallSymbol, name = callArgName)) ? {
+                            const expectedArgType = symbolParamTypeName(symbol = targetCallSymbol, name = callArgName);
+                            let actualArgType = callArgType;
+                            (strContains(s = callArgType, needle = "call:")) ? {
+                                const nestedCallArgParts = strSplit(s = callArgType, sep = ":");
+                                (nestedCallArgParts.length > 1) ? {
+                                    const nestedCallArgSymbol = findSymbol(table = symbols, name = nestedCallArgParts[1]);
+                                    (nestedCallArgSymbol.kind == symbolConst && !strEqual(a = nestedCallArgSymbol.returnTypeName, b = "")) ? { actualArgType = nestedCallArgSymbol.returnTypeName; };
+                                };
+                            };
+                            (!strEqual(a = expectedArgType, b = "") && !constructFieldTypeMatches(expected = expectedArgType, actual = actualArgType)) ? {
+                                hasCallArgMismatch = true;
+                            };
+                        };
+                        callArgIndex = callArgIndex + 1;
+                    };
+                    (hasCallArgMismatch) ? {
+                        errors = errors + 1;
+                        const callArgMismatchSpan = parsed.node.span;
+                        listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "call arg type mismatch", span = callArgMismatchSpan));
+                        diagnosticCount = diagnosticCount + 1;
+                        (diagnosticCount == 1) ? {
+                            firstErrorMessage = "call arg type mismatch";
+                            firstErrorSpan = callArgMismatchSpan;
+                        };
+                        (diagnosticCount == 2) ? {
+                            secondErrorMessage = "call arg type mismatch";
+                            secondErrorSpan = callArgMismatchSpan;
+                        };
+                    };
+                };
+            };
+            const typeNames = strSplit(s = parsed.typeNamesText, sep = "|");
+            let typeIndex: I64 = 0;
+            loop {
+                (typeIndex >= typeNames.length) ? { break; };
+                const typeName = typeNames[typeIndex];
+                (!strEqual(a = typeName, b = "") && !isTypeNameVisible(visibleTypesText = declarationTypesText, name = typeName)) ? {
+                    errors = errors + 1;
+                    const undefinedTypeSpan = parsed.node.span;
+                    listPush<Diagnostic>(this = #diagnostics, item = Diagnostic(severity = diagnosticError, message = "undefined type", span = undefinedTypeSpan));
+                    diagnosticCount = diagnosticCount + 1;
+                    (diagnosticCount == 1) ? {
+                        firstErrorMessage = "undefined type";
+                        firstErrorSpan = undefinedTypeSpan;
+                    };
+                    (diagnosticCount == 2) ? {
+                        secondErrorMessage = "undefined type";
+                        secondErrorSpan = undefinedTypeSpan;
+                    };
+                };
+                typeIndex = typeIndex + 1;
+            };
+            addSymbol(table = #symbols, symbol = parsedSymbol);
+            (parsed.node.kind == astStructDecl || parsed.node.kind == astTypeDecl) ? {
+                visibleTypesText = format(template = "{}{}|", args = [visibleTypesText, parsed.node.name]);
+            };
+        };
+        parser = parsed.next;
+    };
+    return makeAnalyzeResult(symbols = symbols, errorCount = errors, diagnostics = diagnostics, firstErrorMessage = firstErrorMessage, firstErrorSpan = firstErrorSpan, secondErrorMessage = secondErrorMessage, secondErrorSpan = secondErrorSpan);
+};
+
+export const requireSymbol = (result: AnalyzeResult, name: Str): Symbol => {
+    return findSymbol(table = result.symbols, name = name);
+};
+
+export const hasSymbol = (result: AnalyzeResult, name: Str): Bool => {
+    return requireSymbol(result = result, name = name).kind != symbolMissing;
+};
+
+export const requireMainConstSymbol = (result: AnalyzeResult): Symbol => {
+    const symbol = requireSymbol(result = result, name = "main");
+    (symbol.kind != symbolConst) ? { return emptySymbol(); };
+    return symbol;
+};

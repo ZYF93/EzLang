@@ -11,11 +11,11 @@ EzLang 运行时围绕三个核心目标设计：Arena 内存管理、Flow 并�
 - `__arena_buffer`：线程本地缓冲区指针，初始为 `null`。
 - `__arena_capacity`：线程本地缓冲区容量，初始为 `0`。
 - `__arena_cursor`：线程本地当前分配游标。
-- `__arena_alloc(size, align)`：按对齐分配内存；容量不足时通过 `realloc` 扩容，首次容量从 1MB 起步并按需翻倍。
-- `__arena_save()`：保存游标。
-- `__arena_restore(cursor)`：恢复游标。
+- `__arena_alloc(size, align)`：按对齐分配内存；容量不足时用 `malloc` 分配新块并挂到线程本地块链表头，旧块不移动，首次容量从 1MB 起步并按需翻倍。
+- `__arena_save()`：保存当前块指针与游标。
+- `__arena_restore(cursor)`：恢复保存的块指针与游标。
 
-块作用域自动保存和恢复游标。聚合值默认分配在 Arena 中，返回聚合值时由 codegen 生成按值 load。
+块作用域自动保存和恢复游标。聚合值默认分配在 Arena 中，返回聚合值时由 codegen 生成按值 load。链式块策略避免扩容时移动旧缓冲区，从而避免已保存的聚合指针悬空。
 
 ## 闭包引用计数 heap
 
