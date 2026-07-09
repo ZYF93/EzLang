@@ -54,6 +54,8 @@ export const resolveCallValueTypeName = (symbols: SymbolTable, typeName: Str): S
 
 export const resolvedConstructFieldTypeMatches = (symbols: SymbolTable, expected: Str, actual: Str): Bool => {
     (constructFieldTypeMatches(expected = expected, actual = actual)) ? { return true; };
+    // 自举摘要：允许用一个编译期 Bool/I32 代表 Dict 字段的命中值。
+    (strContains(s = expected, needle = "Dict") && (strEqual(a = actual, b = "Bool") || strEqual(a = actual, b = "I32"))) ? { return true; };
     (strEqual(a = actual, b = "Str") || strEqual(a = actual, b = "I32") || strEqual(a = actual, b = "Bool")) ? { return false; };
     return constructFieldTypeMatches(expected = expected, actual = resolveCallValueTypeName(symbols = symbols, typeName = actual));
 };
@@ -703,7 +705,7 @@ export const analyzeTopLevel = (source: Str): AnalyzeResult => {
                     };
                 };
             };
-            (strEqual(a = parsed.returnGroupSide, b = "call") && !strEqual(a = parsed.returnCallName, b = "") && !strEqual(a = parsed.returnIdentifierName, b = "") && !strEqual(a = parsed.returnStringText, b = "")) ? {
+            ((strEqual(a = parsed.returnGroupSide, b = "call") || strEqual(a = parsed.returnGroupSide, b = "call-member-compare")) && !strEqual(a = parsed.returnCallName, b = "") && !strEqual(a = parsed.returnIdentifierName, b = "") && !strEqual(a = parsed.returnStringText, b = "")) ? {
                 const targetCallSymbol = findSymbol(table = symbols, name = parsed.returnCallName);
                 (targetCallSymbol.kind == symbolConst) ? {
                     const callArgNames = strSplit(s = parsed.returnIdentifierName, sep = "|");

@@ -2707,11 +2707,13 @@ def test_e2e_std_regex_imports_and_builds(tmp_path):
 def test_e2e_std_crypto_imports_and_builds(tmp_path):
     source = tmp_path / "std_crypto.ez"
     source.write_text(
-        'from "std/crypto" import { cryptoSha256, cryptoSha512, cryptoHmacSha256, cryptoHmacSha512 };\n\n'
+        'from "std/crypto" import { cryptoSha256, cryptoSha512, cryptoHex, cryptoSha256Hex, cryptoHmacSha256, cryptoHmacSha512 };\n\n'
         'let data = Blob(data = "hello", size = 5);\n'
         'let key = Blob(data = "key", size = 3);\n'
         'let sha256 = cryptoSha256(data = data);\n'
         'let sha512 = cryptoSha512(data = data);\n'
+        'let hex = cryptoHex(data = data);\n'
+        'let sha256Hex = cryptoSha256Hex(data = data);\n'
         'let h256 = cryptoHmacSha256(key = key, data = data);\n'
         'let h512 = cryptoHmacSha512(key = key, data = data);\n',
         encoding="utf-8",
@@ -2723,6 +2725,7 @@ def test_e2e_std_crypto_imports_and_builds(tmp_path):
     ir_text = ir_file.read_text(encoding="utf-8")
     assert 'declare void @"cryptoSha256"({i1, %"Blob"}* sret({i1, %"Blob"})' in ir_text
     assert 'declare void @"cryptoSha512"({i1, %"Blob"}* sret({i1, %"Blob"})' in ir_text
+    assert 'declare i8* @"cryptoSha256Hex"(%"Blob"*' in ir_text
     assert 'declare void @"cryptoHmacSha256"({i1, %"Blob"}* sret({i1, %"Blob"})' in ir_text
 
 
@@ -2734,7 +2737,7 @@ def test_e2e_crypto_wrappers_provide_sync_fallbacks():
         assert marker in native
     for marker in ["EZ_CRYPTO_FORCE_PORTABLE", "ez_sha256_transform", "ez_sha512_transform", "ez_hmac_sha512_alloc", "ez_rotr64"]:
         assert marker in native or marker in portable
-    for marker in ["require('crypto')", "createHash", "createHmac", "sha256Bytes", "sha512Bytes", "hmacBytes", "HEAPU8.length - dataPtr"]:
+    for marker in ["require('crypto')", "createHash", "createHmac", "sha256Bytes", "sha512Bytes", "hmacBytes", "hexBytes", "cryptoSha256Hex", "HEAPU8.length - dataPtr"]:
         assert marker in emcc
 
 
@@ -3760,6 +3763,7 @@ def test_e2e_toolchain_docs_match_plugin_hook_api():
         assert "after_build(context)" in docs
         assert "Python 构建 hook" in docs
         assert "不替换编译器前端或后端" in docs
+        assert "不是独立的 emitter 阶段" in docs
         assert "编译器前端或后端插件" not in docs
         for key in ["project", "version", "description", "root", "project_file", "main", "optimize", "output", "sources"]:
             assert f'"{key}"' in cli
@@ -7849,7 +7853,7 @@ def test_e2e_public_emcc_wrappers_do_not_use_legacy_null_stubs():
         "debug.js": ["debugPrint", "debugStack"],
         "log.js": ["logDefaultConfig", "logSetFile", "logWriteAt"],
         "regex.js": ["regexCompile", "regexFind"],
-        "crypto.js": ["cryptoSha256", "cryptoHmacSha256"],
+        "crypto.js": ["cryptoSha256", "cryptoSha256Hex", "cryptoHmacSha256"],
         "compress.js": ["compressGzip", "decompressDeflate"],
         "process.js": ["processExec", "processCurrentPath"],
         "stream.js": ["streamFromBlob", "streamRead", "streamCopy"],
@@ -8095,7 +8099,7 @@ def test_e2e_std_platform_externs_cover_mobile_and_emcc(tmp_path, capsys):
         ("debug", 'from "std/debug" import { debugRuntimeInfo };\nlet info = debugRuntimeInfo();\n', ["native/debug.c", "emcc/debug.js"]),
         ("log", 'from "std/log" import { logInfoMsg };\nlogInfoMsg(msg = "hello");\n', ["native/log.c", "emcc/log.js"]),
         ("regex", 'from "std/regex" import { regexCompile, regexTest };\nlet re = regexCompile(pattern = "a+", flags = 0);\nlet ok = regexTest(regex = re, input = "aaa");\n', ["native/regex.c", "emcc/regex.js"]),
-        ("crypto", 'from "std/crypto" import { cryptoSha256 };\nlet data = Blob(data = "hello", size = 5);\nlet digest = cryptoSha256(data = data);\n', ["native/crypto.c", "emcc/crypto.js"]),
+        ("crypto", 'from "std/crypto" import { cryptoSha256Hex };\nlet data = Blob(data = "hello", size = 5);\nlet digest = cryptoSha256Hex(data = data);\n', ["native/crypto.c", "emcc/crypto.js"]),
         ("compress", 'from "std/compress" import { compressGzip };\nlet data = Blob(data = "hello", size = 5);\nlet compressed = compressGzip(data = data);\n', ["native/compress.c", "emcc/compress.js"]),
         ("process", 'from "std/process" import { processCurrentPath };\nlet path = processCurrentPath();\n', ["native/stream.c", "native/process.c", "emcc/stream.js", "emcc/process.js"]),
         ("stream", 'from "std/stream" import { streamFromBlob };\nlet s = streamFromBlob(data = Blob(data = "", size = 0));\n', ["native/stream.c", "emcc/stream.js"]),

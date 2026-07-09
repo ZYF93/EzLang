@@ -155,12 +155,11 @@ def replace_stage3_compiler_ir(ir_text: str, stage3_ir: str) -> str:
     length = llvm_c_string_length(body)
     replacement = f'@.stage3.compiler.ir = private unnamed_addr constant [{length} x i8] c"{body}"'
     old_length = int(match.group(1))
-    updated = ir_text[: match.start()] + replacement + ir_text[match.end() :]
-    updated = updated.replace(
+    suffix = ir_text[match.end() :].replace(
         f"getelementptr inbounds [{old_length} x i8], [{old_length} x i8]* @.stage3.compiler.ir",
         f"getelementptr inbounds [{length} x i8], [{length} x i8]* @.stage3.compiler.ir",
     )
-    return updated
+    return ir_text[: match.start()] + replacement + suffix
 
 
 def stage3_compiler_ir_declared_length(ir_text: str) -> int:

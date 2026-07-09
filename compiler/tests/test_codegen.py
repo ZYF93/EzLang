@@ -3512,13 +3512,15 @@ class TestCodegen:
     def test_stdlib_crypto_import(self):
         """std/crypto 加密哈希库导入"""
         source = '''
-        from "./std/crypto.ez" import { cryptoSha256, cryptoSha512, cryptoHmacSha256, cryptoHmacSha512 };
+        from "./std/crypto.ez" import { cryptoSha256, cryptoSha512, cryptoHex, cryptoSha256Hex, cryptoHmacSha256, cryptoHmacSha512 };
 
         const check_crypto = (): I32 => {
             const data = Blob(data = "hello", size = 5);
             const key = Blob(data = "key", size = 3);
             const sha256 = cryptoSha256(data = data);
             const sha512 = cryptoSha512(data = data);
+            const hex = cryptoHex(data = data);
+            const sha256Hex = cryptoSha256Hex(data = data);
             const h256 = cryptoHmacSha256(key = key, data = data);
             const h512 = cryptoHmacSha512(key = key, data = data);
             return 0;
@@ -3528,10 +3530,11 @@ class TestCodegen:
         assert module is not None
         assert len(errors) == 0, f'编译错误: {errors}'
         assert libs == [str(STD_ROOT / 'native' / 'crypto.c'), 'dl']
-        for name in ['cryptoSha256', 'cryptoSha512', 'cryptoHmacSha256', 'cryptoHmacSha512']:
+        for name in ['cryptoSha256', 'cryptoSha512', 'cryptoHex', 'cryptoSha256Hex', 'cryptoHmacSha256', 'cryptoHmacSha512']:
             assert module.get_global(name) is not None
         ir_text = str(module)
         assert 'declare void @"cryptoSha256"({i1, %"Blob"}* sret({i1, %"Blob"})' in ir_text
+        assert 'declare i8* @"cryptoSha256Hex"(%"Blob"*' in ir_text
         assert 'declare void @"cryptoHmacSha512"({i1, %"Blob"}* sret({i1, %"Blob"})' in ir_text
 
     def test_stdlib_crypto_target_filter(self):

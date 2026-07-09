@@ -48,6 +48,7 @@ export struct ParseResult {
     returnConstructFieldTypes: Dict<Str, Str>;
     returnMemberName: Str;
     returnIdentifierName: Str;
+    returnCallArgValuesText: Str;
     returnLeftIdentifierName: Str;
     returnStringText: Str;
     returnLogicalOperatorText: Str;
@@ -129,15 +130,15 @@ export const emptyParserStringMap = (): Dict<Str, Str> => {
 };
 
 export const makeParseResult = (node: AstNode, next: ParserState, ok: Bool): ParseResult => {
-    return ParseResult(node = node, next = next, ok = ok, fieldCount = 0, paramCount = 0, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptyParserStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptyParserStringMap(), returnMemberName = "", returnIdentifierName = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
+    return ParseResult(node = node, next = next, ok = ok, fieldCount = 0, paramCount = 0, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptyParserStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptyParserStringMap(), returnMemberName = "", returnIdentifierName = "", returnCallArgValuesText = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
 };
 
 export const makeParseMemberDetails = (node: AstNode, next: ParserState, ok: Bool, fields: NameSet, fieldTypes: Dict<Str, Str>, params: NameSet, types: NameSet, returnIntegerText: Str, returnLeftIntegerText: Str, returnOperatorText: Str, returnRightIntegerText: Str, returnSecondOperatorText: Str, returnThirdIntegerText: Str, returnGroupSide: Str, returnThenIntegerText: Str, returnElseIntegerText: Str, returnCallName: Str, returnConstructName: Str, returnMemberName: Str, returnIdentifierName: Str, returnLeftIdentifierName: Str, returnStringText: Str, returnLogicalOperatorText: Str, returnRightOperatorText: Str, returnRightSecondIntegerText: Str): ParseResult => {
-    return ParseResult(node = node, next = next, ok = ok, fieldCount = fields.count, paramCount = params.count, fieldNamesText = fields.itemsText, fieldNames = fields.items, fieldTypes = fieldTypes, paramNamesText = params.itemsText, paramNames = params.items, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = types.count, typeNamesText = types.itemsText, typeNames = types.items, duplicateMemberCount = fields.duplicateCount + params.duplicateCount, returnIntegerText = returnIntegerText, returnLeftIntegerText = returnLeftIntegerText, returnOperatorText = returnOperatorText, returnRightIntegerText = returnRightIntegerText, returnSecondOperatorText = returnSecondOperatorText, returnThirdIntegerText = returnThirdIntegerText, returnGroupSide = returnGroupSide, returnThenIntegerText = returnThenIntegerText, returnElseIntegerText = returnElseIntegerText, returnCallName = returnCallName, returnConstructName = returnConstructName, returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptyParserStringMap(), returnMemberName = returnMemberName, returnIdentifierName = returnIdentifierName, returnLeftIdentifierName = returnLeftIdentifierName, returnStringText = returnStringText, returnLogicalOperatorText = returnLogicalOperatorText, returnRightOperatorText = returnRightOperatorText, returnRightSecondIntegerText = returnRightSecondIntegerText);
+    return ParseResult(node = node, next = next, ok = ok, fieldCount = fields.count, paramCount = params.count, fieldNamesText = fields.itemsText, fieldNames = fields.items, fieldTypes = fieldTypes, paramNamesText = params.itemsText, paramNames = params.items, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = types.count, typeNamesText = types.itemsText, typeNames = types.items, duplicateMemberCount = fields.duplicateCount + params.duplicateCount, returnIntegerText = returnIntegerText, returnLeftIntegerText = returnLeftIntegerText, returnOperatorText = returnOperatorText, returnRightIntegerText = returnRightIntegerText, returnSecondOperatorText = returnSecondOperatorText, returnThirdIntegerText = returnThirdIntegerText, returnGroupSide = returnGroupSide, returnThenIntegerText = returnThenIntegerText, returnElseIntegerText = returnElseIntegerText, returnCallName = returnCallName, returnConstructName = returnConstructName, returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptyParserStringMap(), returnMemberName = returnMemberName, returnIdentifierName = returnIdentifierName, returnCallArgValuesText = "", returnLeftIdentifierName = returnLeftIdentifierName, returnStringText = returnStringText, returnLogicalOperatorText = returnLogicalOperatorText, returnRightOperatorText = returnRightOperatorText, returnRightSecondIntegerText = returnRightSecondIntegerText);
 };
 
-export const makeParseMemberDetailsWithLocals = (node: AstNode, next: ParserState, ok: Bool, fields: NameSet, fieldTypes: Dict<Str, Str>, params: NameSet, paramTypes: Dict<Str, Str>, returnTypeName: Str, locals: NameSet, localTypes: Dict<Str, Str>, types: NameSet, returnIntegerText: Str, returnLeftIntegerText: Str, returnOperatorText: Str, returnRightIntegerText: Str, returnSecondOperatorText: Str, returnThirdIntegerText: Str, returnGroupSide: Str, returnThenIntegerText: Str, returnElseIntegerText: Str, returnCallName: Str, returnConstructName: Str, returnConstructFieldNamesText: Str, returnConstructFieldTypes: Dict<Str, Str>, returnMemberName: Str, returnIdentifierName: Str, returnLeftIdentifierName: Str, returnStringText: Str, returnLogicalOperatorText: Str, returnRightOperatorText: Str, returnRightSecondIntegerText: Str): ParseResult => {
-    return ParseResult(node = node, next = next, ok = ok, fieldCount = fields.count, paramCount = params.count, fieldNamesText = fields.itemsText, fieldNames = fields.items, fieldTypes = fieldTypes, paramNamesText = params.itemsText, paramNames = params.items, paramTypes = paramTypes, returnTypeName = returnTypeName, localCount = locals.count, localNamesText = locals.itemsText, localNames = locals.items, localTypes = localTypes, typeCount = types.count, typeNamesText = types.itemsText, typeNames = types.items, duplicateMemberCount = fields.duplicateCount + params.duplicateCount, returnIntegerText = returnIntegerText, returnLeftIntegerText = returnLeftIntegerText, returnOperatorText = returnOperatorText, returnRightIntegerText = returnRightIntegerText, returnSecondOperatorText = returnSecondOperatorText, returnThirdIntegerText = returnThirdIntegerText, returnGroupSide = returnGroupSide, returnThenIntegerText = returnThenIntegerText, returnElseIntegerText = returnElseIntegerText, returnCallName = returnCallName, returnConstructName = returnConstructName, returnConstructFieldNamesText = returnConstructFieldNamesText, returnConstructFieldTypes = returnConstructFieldTypes, returnMemberName = returnMemberName, returnIdentifierName = returnIdentifierName, returnLeftIdentifierName = returnLeftIdentifierName, returnStringText = returnStringText, returnLogicalOperatorText = returnLogicalOperatorText, returnRightOperatorText = returnRightOperatorText, returnRightSecondIntegerText = returnRightSecondIntegerText);
+export const makeParseMemberDetailsWithLocals = (node: AstNode, next: ParserState, ok: Bool, fields: NameSet, fieldTypes: Dict<Str, Str>, params: NameSet, paramTypes: Dict<Str, Str>, returnTypeName: Str, locals: NameSet, localTypes: Dict<Str, Str>, types: NameSet, returnIntegerText: Str, returnLeftIntegerText: Str, returnOperatorText: Str, returnRightIntegerText: Str, returnSecondOperatorText: Str, returnThirdIntegerText: Str, returnGroupSide: Str, returnThenIntegerText: Str, returnElseIntegerText: Str, returnCallName: Str, returnConstructName: Str, returnConstructFieldNamesText: Str, returnConstructFieldTypes: Dict<Str, Str>, returnMemberName: Str, returnIdentifierName: Str, returnCallArgValuesText: Str, returnLeftIdentifierName: Str, returnStringText: Str, returnLogicalOperatorText: Str, returnRightOperatorText: Str, returnRightSecondIntegerText: Str): ParseResult => {
+    return ParseResult(node = node, next = next, ok = ok, fieldCount = fields.count, paramCount = params.count, fieldNamesText = fields.itemsText, fieldNames = fields.items, fieldTypes = fieldTypes, paramNamesText = params.itemsText, paramNames = params.items, paramTypes = paramTypes, returnTypeName = returnTypeName, localCount = locals.count, localNamesText = locals.itemsText, localNames = locals.items, localTypes = localTypes, typeCount = types.count, typeNamesText = types.itemsText, typeNames = types.items, duplicateMemberCount = fields.duplicateCount + params.duplicateCount, returnIntegerText = returnIntegerText, returnLeftIntegerText = returnLeftIntegerText, returnOperatorText = returnOperatorText, returnRightIntegerText = returnRightIntegerText, returnSecondOperatorText = returnSecondOperatorText, returnThirdIntegerText = returnThirdIntegerText, returnGroupSide = returnGroupSide, returnThenIntegerText = returnThenIntegerText, returnElseIntegerText = returnElseIntegerText, returnCallName = returnCallName, returnConstructName = returnConstructName, returnConstructFieldNamesText = returnConstructFieldNamesText, returnConstructFieldTypes = returnConstructFieldTypes, returnMemberName = returnMemberName, returnIdentifierName = returnIdentifierName, returnCallArgValuesText = returnCallArgValuesText, returnLeftIdentifierName = returnLeftIdentifierName, returnStringText = returnStringText, returnLogicalOperatorText = returnLogicalOperatorText, returnRightOperatorText = returnRightOperatorText, returnRightSecondIntegerText = returnRightSecondIntegerText);
 };
 
 export const makeSkippedParseResult = (state: ParserState, next: ParserState): ParseResult => {
@@ -1074,6 +1075,7 @@ export struct ReturnExprSummary {
     constructName: Str;
     memberName: Str;
     identifierName: Str;
+    callArgValuesText: Str;
     leftIdentifierName: Str;
     stringText: Str;
     logicalOperatorText: Str;
@@ -1082,11 +1084,11 @@ export struct ReturnExprSummary {
 };
 
 export const emptyReturnExprSummary = (): ReturnExprSummary => {
-    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
 };
 
 export const copyReturnExprSummary = (summary: ReturnExprSummary): ReturnExprSummary => {
-    return ReturnExprSummary(valueText = summary.valueText, leftText = summary.leftText, operatorText = summary.operatorText, rightText = summary.rightText, secondOperatorText = summary.secondOperatorText, thirdText = summary.thirdText, groupSide = summary.groupSide, thenText = summary.thenText, elseText = summary.elseText, callName = summary.callName, constructName = summary.constructName, memberName = summary.memberName, identifierName = summary.identifierName, leftIdentifierName = summary.leftIdentifierName, stringText = summary.stringText, logicalOperatorText = summary.logicalOperatorText, rightOperatorText = summary.rightOperatorText, rightSecondIntegerText = summary.rightSecondIntegerText);
+    return ReturnExprSummary(valueText = summary.valueText, leftText = summary.leftText, operatorText = summary.operatorText, rightText = summary.rightText, secondOperatorText = summary.secondOperatorText, thirdText = summary.thirdText, groupSide = summary.groupSide, thenText = summary.thenText, elseText = summary.elseText, callName = summary.callName, constructName = summary.constructName, memberName = summary.memberName, identifierName = summary.identifierName, callArgValuesText = summary.callArgValuesText, leftIdentifierName = summary.leftIdentifierName, stringText = summary.stringText, logicalOperatorText = summary.logicalOperatorText, rightOperatorText = summary.rightOperatorText, rightSecondIntegerText = summary.rightSecondIntegerText);
 };
 
 export const isReturnOperatorText = (text: Str): Bool => {
@@ -1146,11 +1148,14 @@ export const kindConstantIntegerText = (name: Str): Str => {
     return symbolConstantIntegerText(name = name);
 };
 
-export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary => {
+export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<Str, Str>): ReturnExprSummary => {
     let cursor = state;
+    let paramNames = emptyNameSet();
     let localStrings: Dict<Str, Str> = {};
     let localIntegers: Dict<Str, Str> = {};
     let localBools: Dict<Str, Str> = {};
+    let localMemberBools: Dict<Str, Str> = {};
+    let localMemberIntegers: Dict<Str, Str> = {};
     let localCalls: Dict<Str, Str> = {};
     let localTokenKinds: Dict<Str, Str> = {};
     let localNodeNames: Dict<Str, Str> = {};
@@ -1159,6 +1164,12 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
     let braceDepth: I32 = 0;
     loop {
         (cursor.current.kind == tokenEof) ? { break; };
+        (braceDepth == 0 && cursor.current.kind == tokenIdentifier) ? {
+            const colonToken = advanceParser(state = cursor);
+            (isTokenText(token = colonToken.current, text = ":")) ? {
+                paramNames = addName(names = paramNames, name = cursor.current.text);
+            };
+        };
         (isTokenText(token = cursor.current, text = "{")) ? {
             braceDepth = braceDepth + 1;
             cursor = advanceParser(state = cursor);
@@ -1185,7 +1196,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                 (isTokenText(token = closeToken.current, text = ")")) ? {
                                     const questionToken = advanceParser(state = closeToken);
                                     (isTokenText(token = questionToken.current, text = "?")) ? {
-                                        return ReturnExprSummary(valueText = "0", leftText = "argc", operatorText = ">=", rightText = countToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "cli-args", thenText = "0", elseText = "0", callName = "pipelineCompileFileToIrFile", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                        return ReturnExprSummary(valueText = "0", leftText = "argc", operatorText = ">=", rightText = countToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "cli-args", thenText = "0", elseText = "0", callName = "pipelineCompileFileToIrFile", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                     };
                                 };
                             };
@@ -1224,10 +1235,10 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                             const elseValue = advanceParser(state = finalReturn);
                                                             const elseLiteralTypeName = literalTypeName(token = elseValue.current);
                                                             (thenValue.current.kind == tokenInteger && elseValue.current.kind == tokenInteger) ? {
-                                                                return ReturnExprSummary(valueText = "", leftText = condLeftText, operatorText = condOp.current.text, rightText = condRightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                                return ReturnExprSummary(valueText = "", leftText = condLeftText, operatorText = condOp.current.text, rightText = condRightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                             };
                                                             (!strEqual(a = elseLiteralTypeName, b = "") && !strEqual(a = thenLiteralTypeName, b = elseLiteralTypeName)) ? {
-                                                                return ReturnExprSummary(valueText = "", leftText = condLeftText, operatorText = condOp.current.text, rightText = condRightText, secondOperatorText = "", thirdText = "", groupSide = "branch", thenText = thenLiteralTypeName, elseText = elseLiteralTypeName, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                                return ReturnExprSummary(valueText = "", leftText = condLeftText, operatorText = condOp.current.text, rightText = condRightText, secondOperatorText = "", thirdText = "", groupSide = "branch", thenText = thenLiteralTypeName, elseText = elseLiteralTypeName, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                             };
                                                         };
                                                     };
@@ -1305,7 +1316,9 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                                                 (fallbackCall.current.kind == tokenIdentifier) ? {
                                                                                     const fallbackOpen = advanceParser(state = fallbackCall);
                                                                                     (isTokenText(token = fallbackOpen.current, text = "(")) ? {
-                                                                                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "dict-guard-return", thenText = "", elseText = "", callName = "dictHas", constructName = fallbackCall.current.text, memberName = guardMemberName, identifierName = guardKeyName, leftIdentifierName = guardObjectName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                                                        const guardMemberKey = format(template = "{}.{}", args = [guardObjectName, guardMemberName]);
+                                                                                        const guardMemberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = guardMemberKey) ? localMemberIntegers[guardMemberKey] : "";
+                                                                                        return ReturnExprSummary(valueText = "", leftText = guardMemberValueText, operatorText = "!=", rightText = "0", secondOperatorText = "", thirdText = "", groupSide = "dict-guard-return", thenText = "", elseText = "", callName = "dictHas", constructName = fallbackCall.current.text, memberName = guardMemberName, identifierName = guardKeyName, callArgValuesText = "", leftIdentifierName = guardObjectName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                                                     };
                                                                                 };
                                                                             };
@@ -1443,7 +1456,9 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                                                     (fallbackCall.current.kind == tokenIdentifier) ? {
                                                                                         const fallbackOpen = advanceParser(state = fallbackCall);
                                                                                         (isTokenText(token = fallbackOpen.current, text = "(")) ? {
-                                                                                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = nestedCompareOp.current.text, rightText = nestedRightText, secondOperatorText = "", thirdText = "", groupSide = "nested-member-guard-return", thenText = "", elseText = "", callName = branchCall.current.text, constructName = fallbackCall.current.text, memberName = format(template = "{}.{}", args = [memberToken.current.text, nestedMemberToken.current.text]), identifierName = "", leftIdentifierName = condLeft.current.text, stringText = branchConstantsText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = secondBranchRightText);
+                                                                                            const nestedMemberKey = format(template = "{}.{}.{}", args = [condLeft.current.text, memberToken.current.text, nestedMemberToken.current.text]);
+                                                                                            const nestedMemberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = nestedMemberKey) ? localMemberIntegers[nestedMemberKey] : "";
+                                                                                            return ReturnExprSummary(valueText = "", leftText = nestedMemberValueText, operatorText = nestedCompareOp.current.text, rightText = nestedRightText, secondOperatorText = "", thirdText = "", groupSide = "nested-member-guard-return", thenText = "", elseText = "", callName = branchCall.current.text, constructName = fallbackCall.current.text, memberName = format(template = "{}.{}", args = [memberToken.current.text, nestedMemberToken.current.text]), identifierName = "", callArgValuesText = "", leftIdentifierName = condLeft.current.text, stringText = branchConstantsText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = secondBranchRightText);
                                                                                         };
                                                                                     };
                                                                                 };
@@ -1481,7 +1496,9 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                     (isTokenText(token = returnCallOpen.current, text = "(")) ? {
                                                         const returnCallClose = advanceParser(state = returnCallOpen);
                                                         (isTokenText(token = returnCallClose.current, text = ")")) ? {
-                                                            guardReturnSummary = ReturnExprSummary(valueText = "", leftText = "", operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "guard-call-return", thenText = "", elseText = "", callName = returnCall.current.text, constructName = "", memberName = memberToken.current.text, identifierName = "", leftIdentifierName = condLeft.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                            const memberKey = format(template = "{}.{}", args = [condLeft.current.text, memberToken.current.text]);
+                                                            const memberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = memberKey) ? localMemberIntegers[memberKey] : "";
+                                                            guardReturnSummary = ReturnExprSummary(valueText = "", leftText = memberValueText, operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "guard-call-return", thenText = "", elseText = "", callName = returnCall.current.text, constructName = "", memberName = memberToken.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = condLeft.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                         };
                                                     };
                                                 };
@@ -1498,7 +1515,9 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                                     const fallbackValue = advanceParser(state = finalReturn);
                                                                     (fallbackValue.current.kind == tokenKeyword && (isTokenText(token = fallbackValue.current, text = "true") || isTokenText(token = fallbackValue.current, text = "false"))) ? {
                                                                         const elseText = isTokenText(token = fallbackValue.current, text = "true") ? "1" : "0";
-                                                                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "bool-member-guard-return", thenText = thenText, elseText = elseText, callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", leftIdentifierName = condLeft.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                                        const memberKey = format(template = "{}.{}", args = [condLeft.current.text, memberToken.current.text]);
+                                                                        const memberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = memberKey) ? localMemberIntegers[memberKey] : "";
+                                                                        return ReturnExprSummary(valueText = "", leftText = memberValueText, operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "bool-member-guard-return", thenText = thenText, elseText = elseText, callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = condLeft.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                                     };
                                                                 };
                                                             };
@@ -1552,7 +1571,9 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                                         (fallbackCall.current.kind == tokenIdentifier) ? {
                                                                             const fallbackOpen = advanceParser(state = fallbackCall);
                                                                             (isTokenText(token = fallbackOpen.current, text = "(")) ? {
-                                                                                return ReturnExprSummary(valueText = "", leftText = "", operatorText = "!", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "negated-member-guard-return", thenText = "", elseText = "", callName = returnCall.current.text, constructName = fallbackCall.current.text, memberName = memberToken.current.text, identifierName = "", leftIdentifierName = negatedObject.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                                                const memberKey = format(template = "{}.{}", args = [negatedObject.current.text, memberToken.current.text]);
+                                                                                const memberValueText = dictHas<Str, Str>(this = #localMemberBools, key = memberKey) ? localMemberBools[memberKey] : "";
+                                                                                return ReturnExprSummary(valueText = "", leftText = memberValueText, operatorText = "!", rightText = "0", secondOperatorText = "", thirdText = "", groupSide = "negated-member-guard-return", thenText = "", elseText = "", callName = returnCall.current.text, constructName = fallbackCall.current.text, memberName = memberToken.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = negatedObject.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                                                             };
                                                                         };
                                                                     };
@@ -1586,7 +1607,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                             (isReturnOperatorText(text = opToken.current.text)) ? {
                                 const rightToken = advanceParser(state = opToken);
                                 (rightToken.current.kind == tokenInteger) ? {
-                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = valueToken.current.text, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = valueToken.current.text, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                 };
                             };
                         };
@@ -1605,19 +1626,74 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                             (isReturnOperatorText(text = opToken.current.text)) ? {
                                 const rightToken = advanceParser(state = opToken);
                                 (rightToken.current.kind == tokenInteger) ? {
-                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                 };
                                 (rightToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = rightToken.current.text)) ? {
-                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = localIntegers[rightToken.current.text], secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                    localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = localIntegers[rightToken.current.text], secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                 };
                             };
                             (isTokenText(token = opToken.current, text = ";")) ? {
                                 localIntegers[nameToken.current.text] = previousLocalValueText;
-                                localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = previousLocalValueText, leftText = previousLocalValueText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                localExpressions[nameToken.current.text] = ReturnExprSummary(valueText = previousLocalValueText, leftText = previousLocalValueText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                             };
                         };
                         (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localCalls, key = valueToken.current.text)) ? {
                             localCalls[nameToken.current.text] = localCalls[valueToken.current.text];
+                        };
+                        (valueToken.current.kind == tokenTypeIdentifier) ? {
+                            const constructOpenToken = advanceParser(state = valueToken);
+                            (isTokenText(token = constructOpenToken.current, text = "(")) ? {
+                                let constructScan = constructOpenToken;
+                                loop {
+                                    (constructScan.current.kind == tokenEof) ? { break; };
+                                    (isTokenText(token = constructScan.current, text = ")")) ? { break; };
+                                    (constructScan.current.kind == tokenIdentifier) ? {
+                                        const constructFieldName = constructScan.current.text;
+                                        const constructEqualToken = advanceParser(state = constructScan);
+                                        (isTokenText(token = constructEqualToken.current, text = "=")) ? {
+                                            const constructFieldValue = advanceParser(state = constructEqualToken);
+                                            (constructFieldValue.current.kind == tokenKeyword && (isTokenText(token = constructFieldValue.current, text = "true") || isTokenText(token = constructFieldValue.current, text = "false"))) ? {
+                                                const constructMemberKey = format(template = "{}.{}", args = [nameToken.current.text, constructFieldName]);
+                                                localMemberBools[constructMemberKey] = isTokenText(token = constructFieldValue.current, text = "true") ? "1" : "0";
+                                            };
+                                            (constructFieldValue.current.kind == tokenInteger) ? {
+                                                const constructMemberKey = format(template = "{}.{}", args = [nameToken.current.text, constructFieldName]);
+                                                localMemberIntegers[constructMemberKey] = constructFieldValue.current.text;
+                                            };
+                                            (constructFieldValue.current.kind == tokenIdentifier) ? {
+                                                const constructFieldConstantText = kindConstantIntegerText(name = constructFieldValue.current.text);
+                                                (!strEqual(a = constructFieldConstantText, b = "")) ? {
+                                                    const constructMemberKey = format(template = "{}.{}", args = [nameToken.current.text, constructFieldName]);
+                                                    localMemberIntegers[constructMemberKey] = constructFieldConstantText;
+                                                };
+                                            };
+                                            (constructFieldValue.current.kind == tokenTypeIdentifier) ? {
+                                                const nestedConstructOpenToken = advanceParser(state = constructFieldValue);
+                                                (isTokenText(token = nestedConstructOpenToken.current, text = "(")) ? {
+                                                    let nestedConstructScan = nestedConstructOpenToken;
+                                                    loop {
+                                                        (nestedConstructScan.current.kind == tokenEof) ? { break; };
+                                                        (isTokenText(token = nestedConstructScan.current, text = ")")) ? { break; };
+                                                        (nestedConstructScan.current.kind == tokenIdentifier) ? {
+                                                            const nestedConstructFieldName = nestedConstructScan.current.text;
+                                                            const nestedConstructEqualToken = advanceParser(state = nestedConstructScan);
+                                                            (isTokenText(token = nestedConstructEqualToken.current, text = "=")) ? {
+                                                                const nestedConstructFieldValue = advanceParser(state = nestedConstructEqualToken);
+                                                                (nestedConstructFieldValue.current.kind == tokenInteger) ? {
+                                                                    const nestedConstructMemberKey = format(template = "{}.{}.{}", args = [nameToken.current.text, constructFieldName, nestedConstructFieldName]);
+                                                                    localMemberIntegers[nestedConstructMemberKey] = nestedConstructFieldValue.current.text;
+                                                                };
+                                                            };
+                                                        };
+                                                        nestedConstructScan = advanceParser(state = nestedConstructScan);
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                    constructScan = advanceParser(state = constructScan);
+                                };
+                            };
                         };
                         (valueToken.current.kind == tokenIdentifier) ? {
                             const openToken = advanceParser(state = valueToken);
@@ -1654,18 +1730,25 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                 continue;
             };
         };
-        (cursor.current.kind == tokenIdentifier && (dictHas<Str, Str>(this = #localIntegers, key = cursor.current.text) || dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = cursor.current.text) || dictHas<Str, Str>(this = #localCalls, key = cursor.current.text))) ? {
+        (cursor.current.kind == tokenIdentifier && (dictHas<Str, Str>(this = #localIntegers, key = cursor.current.text) || dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = cursor.current.text) || dictHas<Str, Str>(this = #localCalls, key = cursor.current.text) || dictHas<Str, Str>(this = #localBools, key = cursor.current.text))) ? {
             const assignToken = advanceParser(state = cursor);
             (isTokenText(token = assignToken.current, text = "=")) ? {
                 const valueToken = advanceParser(state = assignToken);
+                (valueToken.current.kind == tokenKeyword && (isTokenText(token = valueToken.current, text = "true") || isTokenText(token = valueToken.current, text = "false"))) ? {
+                    dictDelete<Str, Str>(this = #localIntegers, key = cursor.current.text);
+                    dictDelete<Str, ReturnExprSummary>(this = #localExpressions, key = cursor.current.text);
+                    dictDelete<Str, Str>(this = #localCalls, key = cursor.current.text);
+                    localBools[cursor.current.text] = valueToken.current.text;
+                };
                 (valueToken.current.kind == tokenInteger) ? {
+                    dictDelete<Str, Str>(this = #localBools, key = cursor.current.text);
                     localIntegers[cursor.current.text] = valueToken.current.text;
-                            localExpressions[cursor.current.text] = ReturnExprSummary(valueText = valueToken.current.text, leftText = valueToken.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            localExpressions[cursor.current.text] = ReturnExprSummary(valueText = valueToken.current.text, leftText = valueToken.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                             const opToken = advanceParser(state = valueToken);
                             (isReturnOperatorText(text = opToken.current.text)) ? {
                                 const rightToken = advanceParser(state = opToken);
                         (rightToken.current.kind == tokenInteger) ? {
-                                    localExpressions[cursor.current.text] = ReturnExprSummary(valueText = "", leftText = valueToken.current.text, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                    localExpressions[cursor.current.text] = ReturnExprSummary(valueText = "", leftText = valueToken.current.text, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                 };
                             };
                         };
@@ -1675,12 +1758,18 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                         const rightToken = advanceParser(state = opToken);
                         (rightToken.current.kind == tokenInteger) ? {
                             const previousLocalValueText = localIntegers[valueToken.current.text];
-                            localExpressions[cursor.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            localExpressions[cursor.current.text] = ReturnExprSummary(valueText = "", leftText = previousLocalValueText, operatorText = opToken.current.text, rightText = rightToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                 };
                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = valueToken.current.text)) ? {
                     localExpressions[cursor.current.text] = copyReturnExprSummary(summary = localExpressions[valueToken.current.text]);
+                };
+                (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localBools, key = valueToken.current.text)) ? {
+                    dictDelete<Str, Str>(this = #localIntegers, key = cursor.current.text);
+                    dictDelete<Str, ReturnExprSummary>(this = #localExpressions, key = cursor.current.text);
+                    dictDelete<Str, Str>(this = #localCalls, key = cursor.current.text);
+                    localBools[cursor.current.text] = localBools[valueToken.current.text];
                 };
                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localCalls, key = valueToken.current.text)) ? {
                     dictDelete<Str, Str>(this = #localIntegers, key = cursor.current.text);
@@ -1703,19 +1792,19 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
         (braceDepth == 1 && cursor.current.kind == tokenKeyword && isTokenText(token = cursor.current, text = "return")) ? {
             const left = advanceParser(state = cursor);
             (left.current.kind == tokenKeyword && isTokenText(token = left.current, text = "true")) ? {
-                return ReturnExprSummary(valueText = "1", leftText = "1", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                return ReturnExprSummary(valueText = "1", leftText = "1", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
             };
             (left.current.kind == tokenKeyword && isTokenText(token = left.current, text = "false")) ? {
-                return ReturnExprSummary(valueText = "0", leftText = "0", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                return ReturnExprSummary(valueText = "0", leftText = "0", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
             };
             (left.current.kind == tokenString) ? {
-                return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "string", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = left.current.text, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "string", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = left.current.text, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
             };
             (left.current.kind == tokenTypeIdentifier) ? {
                 const openConstruct = advanceParser(state = left);
                 (isTokenText(token = openConstruct.current, text = "(")) ? {
                     const constructFields = collectConstructFields(open = openConstruct);
-                    return ReturnExprSummary(valueText = "", leftText = constructFields.names.itemsText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "construct", thenText = "", elseText = "", callName = "", constructName = left.current.text, memberName = "", identifierName = constructFields.typeFieldNamesText, leftIdentifierName = "", stringText = constructFields.typeNamesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = constructFields.names.itemsText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "construct", thenText = "", elseText = "", callName = "", constructName = left.current.text, memberName = "", identifierName = constructFields.typeFieldNamesText, callArgValuesText = "", leftIdentifierName = "", stringText = constructFields.typeNamesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
             };
             (isTokenText(token = left.current, text = "(")) ? {
@@ -1751,7 +1840,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                                             (!strEqual(a = elseText, b = "")) ? {
                                                                 const afterElse = advanceParser(state = elseValue);
                                                                 (isTokenText(token = afterElse.current, text = ";")) ? {
-                                                                    return ReturnExprSummary(valueText = "", leftText = groupedLeftText, operatorText = groupedCompareOp.current.text, rightText = groupedRight.current.text, secondOperatorText = "", thirdText = "", groupSide = "logical-ternary", thenText = thenText, elseText = elseText, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = groupedLeft.current.text, stringText = "", logicalOperatorText = logicalOp.current.text, rightOperatorText = rightCompareOp.current.text, rightSecondIntegerText = rightSecond.current.text);
+                                                                    return ReturnExprSummary(valueText = "", leftText = groupedLeftText, operatorText = groupedCompareOp.current.text, rightText = groupedRight.current.text, secondOperatorText = "", thirdText = "", groupSide = "logical-ternary", thenText = thenText, elseText = elseText, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = groupedLeft.current.text, stringText = "", logicalOperatorText = logicalOp.current.text, rightOperatorText = rightCompareOp.current.text, rightSecondIntegerText = rightSecond.current.text);
                                                                 };
                                                             };
                                                         };
@@ -1776,7 +1865,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                 (!isReturnOperatorText(text = outerOp.current.text)) ? { return emptyReturnExprSummary(); };
                 const third = advanceParser(state = outerOp);
                 (third.current.kind == tokenInteger) ? {
-                    return ReturnExprSummary(valueText = "", leftText = groupedLeft.current.text, operatorText = groupedOp.current.text, rightText = groupedRight.current.text, secondOperatorText = outerOp.current.text, thirdText = third.current.text, groupSide = "left", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = groupedLeft.current.text, operatorText = groupedOp.current.text, rightText = groupedRight.current.text, secondOperatorText = outerOp.current.text, thirdText = third.current.text, groupSide = "left", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
                 return emptyReturnExprSummary();
             };
@@ -1784,6 +1873,10 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                 let leftValueText = left.current.text;
                 (dictHas<Str, Str>(this = #localIntegers, key = left.current.text)) ? { leftValueText = localIntegers[left.current.text]; };
                 const open = advanceParser(state = left);
+                (dictHas<Str, Str>(this = #localBools, key = left.current.text) && strEqual(a = open.current.text, b = ";")) ? {
+                    const localBoolText = strEqual(a = localBools[left.current.text], b = "true") ? "1" : "0";
+                    return ReturnExprSummary(valueText = localBoolText, leftText = localBoolText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                };
                 (dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = left.current.text) && strEqual(a = open.current.text, b = ";")) ? {
                     return copyReturnExprSummary(summary = localExpressions[left.current.text]);
                 };
@@ -1800,14 +1893,19 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                     (elseValue.current.kind == tokenInteger) ? {
                                         const afterElse = advanceParser(state = elseValue);
                                         (isTokenText(token = afterElse.current, text = ";")) ? {
-                                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "member-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                            const memberKey = format(template = "{}.{}", args = [left.current.text, memberToken.current.text]);
+                                            const memberValueText = dictHas<Str, Str>(this = #localMemberBools, key = memberKey) ? localMemberBools[memberKey] : "";
+                                            return ReturnExprSummary(valueText = memberValueText, leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "member-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                         };
                                     };
                                 };
                             };
                         };
                         (isTokenText(token = afterMember.current, text = ";")) ? {
-                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = ".", rightText = memberToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "member", thenText = "", elseText = "", callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            const memberKey = format(template = "{}.{}", args = [left.current.text, memberToken.current.text]);
+                            let memberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = memberKey) ? localMemberIntegers[memberKey] : "";
+                            (strEqual(a = memberValueText, b = "") && dictHas<Str, Str>(this = #localMemberBools, key = memberKey)) ? { memberValueText = localMemberBools[memberKey]; };
+                            return ReturnExprSummary(valueText = memberValueText, leftText = left.current.text, operatorText = ".", rightText = memberToken.current.text, secondOperatorText = "", thirdText = "", groupSide = "member", thenText = "", elseText = "", callName = "", constructName = "", memberName = memberToken.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                 };
@@ -1854,7 +1952,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                     (isTokenText(token = colon.current, text = ":")) ? {
                                         const elseValue = advanceParser(state = colon);
                                         (elseValue.current.kind == tokenInteger) ? {
-                                            return ReturnExprSummary(valueText = "", leftText = firstText, operatorText = "strEqual", rightText = secondText, secondOperatorText = "", thirdText = "", groupSide = "string-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                            return ReturnExprSummary(valueText = "", leftText = firstText, operatorText = "strEqual", rightText = secondText, secondOperatorText = "", thirdText = "", groupSide = "string-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                         };
                                     };
                                 };
@@ -1864,6 +1962,8 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     let callScan = open;
                     let callArgNamesText: Str = "|";
                     let callArgTypesText: Str = "|";
+                    let callArgValuesText: Str = "|";
+                    let callArgValueText: Str = "";
                     loop {
                         (callScan.current.kind == tokenEof) ? { break; };
                         (isTokenText(token = callScan.current, text = ")")) ? {
@@ -1874,14 +1974,24 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                     const rightOpen = advanceParser(state = rightCallName);
                                     (isTokenText(token = rightOpen.current, text = "(")) ? {
                                         let rightCallScan = rightOpen;
+                                        let rightCallArgValueText: Str = "";
                                         loop {
                                             (rightCallScan.current.kind == tokenEof) ? { break; };
                                             (isTokenText(token = rightCallScan.current, text = ")")) ? {
                                                 const afterRightCall = advanceParser(state = rightCallScan);
                                                 (isTokenText(token = afterRightCall.current, text = ";")) ? {
-                                                    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-logical", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = rightCallName.current.text, identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = logicalToken.current.text, rightOperatorText = "", rightSecondIntegerText = "");
+                                                    return ReturnExprSummary(valueText = "", leftText = callArgValueText, operatorText = "", rightText = rightCallArgValueText, secondOperatorText = "", thirdText = "", groupSide = "call-logical", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = rightCallName.current.text, identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = logicalToken.current.text, rightOperatorText = "", rightSecondIntegerText = "");
                                                 };
                                                 break;
+                                            };
+                                            (rightCallScan.current.kind == tokenIdentifier) ? {
+                                                const rightEqualToken = advanceParser(state = rightCallScan);
+                                                (isTokenText(token = rightEqualToken.current, text = "=")) ? {
+                                                    const rightValueToken = advanceParser(state = rightEqualToken);
+                                                    (rightValueToken.current.kind == tokenInteger) ? { rightCallArgValueText = rightValueToken.current.text; };
+                                                    (rightValueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = rightValueToken.current.text)) ? { rightCallArgValueText = localIntegers[rightValueToken.current.text]; };
+                                                    (rightValueToken.current.kind == tokenIdentifier && nameSetContains(names = paramNames, name = rightValueToken.current.text)) ? { rightCallArgValueText = rightValueToken.current.text; };
+                                                };
                                             };
                                             (isTokenText(token = rightCallScan.current, text = ";")) ? { break; };
                                             rightCallScan = advanceParser(state = rightCallScan);
@@ -1900,13 +2010,13 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                         (!strEqual(a = rightText, b = "")) ? {
                                             const afterRight = advanceParser(state = rightValue);
                                             (isTokenText(token = afterRight.current, text = ";")) ? {
-                                                return ReturnExprSummary(valueText = "", leftText = "", operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "call-member-compare", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = memberToken.current.text, identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                return ReturnExprSummary(valueText = "", leftText = callArgValueText, operatorText = compareOp.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "call-member-compare", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = memberToken.current.text, identifierName = callArgNamesText, callArgValuesText = callArgValuesText, leftIdentifierName = "", stringText = callArgTypesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                             };
                                         };
                                     };
                                 };
                             };
-                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = "", identifierName = callArgNamesText, leftIdentifierName = "", stringText = callArgTypesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = callArgValueText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = "", identifierName = callArgNamesText, callArgValuesText = callArgValuesText, leftIdentifierName = "", stringText = callArgTypesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                         (callScan.current.kind == tokenIdentifier) ? {
                             const equalToken = advanceParser(state = callScan);
@@ -1915,7 +2025,15 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                 let callValueEnd = callScan;
                                 let valueTypeName = literalTypeName(token = valueToken.current);
                                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localStrings, key = valueToken.current.text)) ? { valueTypeName = "Str"; };
-                                (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = valueToken.current.text)) ? { valueTypeName = "I32"; };
+                                (valueToken.current.kind == tokenInteger) ? { callArgValueText = valueToken.current.text; };
+                                (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = valueToken.current.text)) ? {
+                                    valueTypeName = "I32";
+                                    callArgValueText = localIntegers[valueToken.current.text];
+                                };
+                                (valueToken.current.kind == tokenIdentifier && nameSetContains(names = paramNames, name = valueToken.current.text)) ? {
+                                    valueTypeName = dictHas<Str, Str>(this = #paramTypes, key = valueToken.current.text) ? paramTypes[valueToken.current.text] : "I32";
+                                    callArgValueText = valueToken.current.text;
+                                };
                                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localBools, key = valueToken.current.text)) ? { valueTypeName = "Bool"; };
                                 (valueToken.current.kind == tokenTypeIdentifier) ? {
                                     const constructOpen = advanceParser(state = valueToken);
@@ -1937,6 +2055,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                 (!strEqual(a = valueTypeName, b = "")) ? {
                                     callArgNamesText = format(template = "{}{}|", args = [callArgNamesText, callScan.current.text]);
                                     callArgTypesText = format(template = "{}{}|", args = [callArgTypesText, valueTypeName]);
+                                    callArgValuesText = format(template = "{}{}|", args = [callArgValuesText, valueToken.current.text]);
                                 };
                                 callScan = callValueEnd;
                             };
@@ -1967,9 +2086,12 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                 (callScan.current.kind == tokenEof) ? { break; };
                                 (isTokenText(token = callScan.current, text = ")")) ? {
                                     (!strEqual(a = genericObjectName, b = "") && !strEqual(a = genericMemberName, b = "")) ? {
-                                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "generic-member-call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = genericMemberName, identifierName = genericKeyName, leftIdentifierName = genericObjectName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                        const memberKey = format(template = "{}.{}", args = [genericObjectName, genericMemberName]);
+                                        let memberValueText = dictHas<Str, Str>(this = #localMemberIntegers, key = memberKey) ? localMemberIntegers[memberKey] : "";
+                                        (strEqual(a = memberValueText, b = "") && dictHas<Str, Str>(this = #localMemberBools, key = memberKey)) ? { memberValueText = localMemberBools[memberKey]; };
+                                        return ReturnExprSummary(valueText = "", leftText = memberValueText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "generic-member-call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = genericMemberName, identifierName = genericKeyName, callArgValuesText = "", leftIdentifierName = genericObjectName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                     };
-                                    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = left.current.text, constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                 };
                                 (isTokenText(token = callScan.current, text = "#")) ? {
                                     const objectToken = advanceParser(state = callScan);
@@ -2015,7 +2137,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                             const elseValue = advanceParser(state = colon);
                                             (elseValue.current.kind == tokenInteger) ? {
                                                 const leftText = dictHas<Str, Str>(this = #localTokenKinds, key = left.current.text) ? localTokenKinds[left.current.text] : "0";
-                                                return ReturnExprSummary(valueText = "", leftText = leftText, operatorText = opToken.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                                                return ReturnExprSummary(valueText = "", leftText = leftText, operatorText = opToken.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                                             };
                                         };
                                     };
@@ -2031,7 +2153,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                         let rightText = right.current.text;
                         (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = right.current.text)) ? { rightText = localIntegers[right.current.text]; };
                         (right.current.kind == tokenInteger || !strEqual(a = rightText, b = right.current.text)) ? {
-                            return ReturnExprSummary(valueText = "", leftText = localExpression.leftText, operatorText = open.current.text, rightText = rightText, secondOperatorText = localExpression.operatorText, thirdText = localExpression.rightText, groupSide = "expr-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = localExpression.leftText, operatorText = open.current.text, rightText = rightText, secondOperatorText = localExpression.operatorText, thirdText = localExpression.rightText, groupSide = "expr-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                     (isReturnCompareOperatorText(text = open.current.text) && !strEqual(a = localExpression.operatorText, b = "")) ? {
@@ -2047,7 +2169,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                         (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                         const elseValue = advanceParser(state = colon);
                         (elseValue.current.kind == tokenInteger) ? {
-                            return ReturnExprSummary(valueText = "", leftText = localExpression.leftText, operatorText = open.current.text, rightText = rightText, secondOperatorText = localExpression.operatorText, thirdText = localExpression.rightText, groupSide = "expr-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = localExpression.leftText, operatorText = open.current.text, rightText = rightText, secondOperatorText = localExpression.operatorText, thirdText = localExpression.rightText, groupSide = "expr-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                         return emptyReturnExprSummary();
                     };
@@ -2056,7 +2178,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     };
                 };
                 (dictHas<Str, Str>(this = #localIntegers, key = left.current.text) && strEqual(a = open.current.text, b = ";")) ? {
-                    return ReturnExprSummary(valueText = localIntegers[left.current.text], leftText = localIntegers[left.current.text], operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = localIntegers[left.current.text], leftText = localIntegers[left.current.text], operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
                 (dictHas<Str, Str>(this = #localIntegers, key = left.current.text) && isReturnOperatorText(text = open.current.text)) ? {
                     const right = advanceParser(state = open);
@@ -2064,21 +2186,21 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (right.current.kind == tokenIdentifier && dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = right.current.text)) ? {
                         const rightExpression = localExpressions[right.current.text];
                         (!strEqual(a = rightExpression.operatorText, b = "")) ? {
-                            return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                     (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localCalls, key = right.current.text)) ? {
-                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-binary", thenText = "", elseText = "", callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-binary", thenText = "", elseText = "", callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = right.current.text)) ? { rightText = localIntegers[right.current.text]; };
                     (right.current.kind == tokenInteger || !strEqual(a = rightText, b = right.current.text)) ? {
-                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                 };
                 (dictHas<Str, Str>(this = #localCalls, key = left.current.text) && isReturnOperatorText(text = open.current.text)) ? {
                     const right = advanceParser(state = open);
                     (right.current.kind == tokenInteger) ? {
-                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                 };
                 (dictHas<Str, Str>(this = #localIntegers, key = left.current.text) && isReturnCompareOperatorText(text = open.current.text)) ? {
@@ -2093,13 +2215,29 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                         (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                         const elseValue = advanceParser(state = colon);
                         (elseValue.current.kind == tokenInteger) ? {
-                            return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                         return emptyReturnExprSummary();
                     };
                     (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = right.current.text)) ? { rightText = localIntegers[right.current.text]; };
                     (right.current.kind != tokenInteger && strEqual(a = rightText, b = right.current.text)) ? { return emptyReturnExprSummary(); };
-                    const question = advanceParser(state = right);
+                    const afterCompare = advanceParser(state = right);
+                    (isTokenText(token = afterCompare.current, text = "&&") || isTokenText(token = afterCompare.current, text = "||")) ? {
+                        const rightIdent = advanceParser(state = afterCompare);
+                        (rightIdent.current.kind == tokenIdentifier && strEqual(a = rightIdent.current.text, b = left.current.text)) ? {
+                            const rightOp = advanceParser(state = rightIdent);
+                            (isReturnCompareOperatorText(text = rightOp.current.text)) ? {
+                                const rightSecond = advanceParser(state = rightOp);
+                                (rightSecond.current.kind == tokenInteger) ? {
+                                    const afterLogical = advanceParser(state = rightSecond);
+                                    (isTokenText(token = afterLogical.current, text = ";")) ? {
+                                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "logical", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = afterCompare.current.text, rightOperatorText = rightOp.current.text, rightSecondIntegerText = rightSecond.current.text);
+                                    };
+                                };
+                            };
+                        };
+                    };
+                    const question = afterCompare;
                     (!isTokenText(token = question.current, text = "?")) ? { return emptyReturnExprSummary(); };
                     const thenValue = advanceParser(state = question);
                     (thenValue.current.kind != tokenInteger) ? { return emptyReturnExprSummary(); };
@@ -2107,7 +2245,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                     const elseValue = advanceParser(state = colon);
                     (elseValue.current.kind == tokenInteger) ? {
-                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = localIntegers[left.current.text], operatorText = open.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     return emptyReturnExprSummary();
                 };
@@ -2122,18 +2260,18 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                     const elseValue = advanceParser(state = colon);
                     (elseValue.current.kind == tokenInteger) ? {
-                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "ternary", thirdText = "", groupSide = "call", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "ternary", thirdText = "", groupSide = "call", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     return emptyReturnExprSummary();
                 };
                 (dictHas<Str, Str>(this = #localCalls, key = left.current.text)) ? {
-                    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = "", operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call", thenText = "", elseText = "", callName = localCalls[left.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
                 (isTokenText(token = open.current, text = ";")) ? {
                     (!strEqual(a = guardReturnSummary.groupSide, b = "") && strEqual(a = guardReturnSummary.leftIdentifierName, b = left.current.text)) ? {
-                        return ReturnExprSummary(valueText = "", leftText = "", operatorText = guardReturnSummary.operatorText, rightText = guardReturnSummary.rightText, secondOperatorText = "", thirdText = "", groupSide = guardReturnSummary.groupSide, thenText = "", elseText = "", callName = guardReturnSummary.callName, constructName = "", memberName = guardReturnSummary.memberName, identifierName = left.current.text, leftIdentifierName = guardReturnSummary.leftIdentifierName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = guardReturnSummary.leftText, operatorText = guardReturnSummary.operatorText, rightText = guardReturnSummary.rightText, secondOperatorText = "", thirdText = "", groupSide = guardReturnSummary.groupSide, thenText = "", elseText = "", callName = guardReturnSummary.callName, constructName = "", memberName = guardReturnSummary.memberName, identifierName = left.current.text, callArgValuesText = "", leftIdentifierName = guardReturnSummary.leftIdentifierName, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
-                    return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "identifier", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = left.current.text, leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "identifier", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = left.current.text, callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
                 (isReturnCompareOperatorText(text = open.current.text)) ? {
                     const right = advanceParser(state = open);
@@ -2148,14 +2286,14 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                                     (rightSecond.current.kind == tokenInteger) ? {
                                         const afterLogical = advanceParser(state = rightSecond);
                                         (isTokenText(token = afterLogical.current, text = ";")) ? {
-                                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "logical", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = afterCompare.current.text, rightOperatorText = rightOp.current.text, rightSecondIntegerText = rightSecond.current.text);
+                                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "logical", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = afterCompare.current.text, rightOperatorText = rightOp.current.text, rightSecondIntegerText = rightSecond.current.text);
                                         };
                                     };
                                 };
                             };
                         };
                         (isTokenText(token = afterCompare.current, text = ";")) ? {
-                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "compare", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = "", operatorText = open.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "compare", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = left.current.text, stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                 };
@@ -2168,7 +2306,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
             };
             const op = advanceParser(state = left);
             (isTokenText(token = op.current, text = ";")) ? {
-                return ReturnExprSummary(valueText = left.current.text, leftText = left.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                return ReturnExprSummary(valueText = left.current.text, leftText = left.current.text, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
             };
             (isReturnCompareOperatorText(text = op.current.text)) ? {
                 const right = advanceParser(state = op);
@@ -2182,7 +2320,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                     const elseValue = advanceParser(state = colon);
                     (elseValue.current.kind == tokenInteger) ? {
-                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     return emptyReturnExprSummary();
                 };
@@ -2197,7 +2335,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                         (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                         const elseValue = advanceParser(state = colon);
                         (elseValue.current.kind == tokenInteger) ? {
-                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                         return emptyReturnExprSummary();
                     };
@@ -2213,7 +2351,7 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                 (!isTokenText(token = colon.current, text = ":")) ? { return emptyReturnExprSummary(); };
                 const elseValue = advanceParser(state = colon);
                 (elseValue.current.kind == tokenInteger) ? {
-                    return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightText, secondOperatorText = "", thirdText = "", groupSide = "ternary", thenText = thenValue.current.text, elseText = elseValue.current.text, callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
                 return emptyReturnExprSummary();
             };
@@ -2228,19 +2366,19 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (groupedRight.current.kind != tokenInteger) ? { return emptyReturnExprSummary(); };
                     const close = advanceParser(state = groupedRight);
                     (isTokenText(token = close.current, text = ")")) ? {
-                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = groupedLeft.current.text, secondOperatorText = groupedOp.current.text, thirdText = groupedRight.current.text, groupSide = "right", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = groupedLeft.current.text, secondOperatorText = groupedOp.current.text, thirdText = groupedRight.current.text, groupSide = "right", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     return emptyReturnExprSummary();
                 };
                 (right.current.kind == tokenInteger) ? {
                     const secondOp = advanceParser(state = right);
                     (isTokenText(token = secondOp.current, text = ";")) ? {
-                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = right.current.text, secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                     (isTokenText(token = secondOp.current, text = "+") || isTokenText(token = secondOp.current, text = "-") || isTokenText(token = secondOp.current, text = "*") || isTokenText(token = secondOp.current, text = "/")) ? {
                         const third = advanceParser(state = secondOp);
                         (third.current.kind == tokenInteger) ? {
-                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = right.current.text, secondOperatorText = secondOp.current.text, thirdText = third.current.text, groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = right.current.text, secondOperatorText = secondOp.current.text, thirdText = third.current.text, groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                 };
@@ -2249,20 +2387,20 @@ export const functionReturnExprSummary = (state: ParserState): ReturnExprSummary
                     (!strEqual(a = rightExpression.operatorText, b = "")) ? {
                         const secondOp = advanceParser(state = right);
                         (isTokenText(token = secondOp.current, text = ";")) ? {
-                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                            return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = rightExpression.leftText, secondOperatorText = rightExpression.operatorText, thirdText = rightExpression.rightText, groupSide = "expr-right-binary", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                         };
                     };
                 };
                 (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localCalls, key = right.current.text)) ? {
                     const secondOp = advanceParser(state = right);
                     (isTokenText(token = secondOp.current, text = ";")) ? {
-                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-binary", thenText = "", elseText = "", callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = "", secondOperatorText = "", thirdText = "", groupSide = "call-right-binary", thenText = "", elseText = "", callName = localCalls[right.current.text], constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                 };
                 (right.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = right.current.text)) ? {
                     const secondOp = advanceParser(state = right);
                     (isTokenText(token = secondOp.current, text = ";")) ? {
-                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = localIntegers[right.current.text], secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                        return ReturnExprSummary(valueText = "", leftText = left.current.text, operatorText = op.current.text, rightText = localIntegers[right.current.text], secondOperatorText = "", thirdText = "", groupSide = "", thenText = "", elseText = "", callName = "", constructName = "", memberName = "", identifierName = "", callArgValuesText = "", leftIdentifierName = "", stringText = "", logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                     };
                 };
             };
@@ -2362,7 +2500,7 @@ export const parseConstDecl = (state: ParserState): ParseResult => {
     const locals = collectFunctionLocalNames(state = afterConst);
     const localTypes = collectFunctionLocalTypes(state = afterConst);
     const types = collectFunctionTypes(state = afterConst, genericNames = genericNames);
-    const returnSummary = functionReturnExprSummary(state = afterConst);
+    const returnSummary = functionReturnExprSummary(state = afterConst, paramTypes = paramTypes);
     let returnConstructFieldTypes = emptyParserStringMap();
     (strEqual(a = returnSummary.groupSide, b = "construct") && !strEqual(a = returnSummary.identifierName, b = "") && !strEqual(a = returnSummary.stringText, b = "")) ? {
         const constructTypeFieldNames = strSplit(s = returnSummary.identifierName, sep = "|");
@@ -2377,7 +2515,7 @@ export const parseConstDecl = (state: ParserState): ParseResult => {
         };
     };
     const next = skipUntilTopLevelEnd(state = advanceParser(state = afterConst));
-    return makeParseMemberDetailsWithLocals(node = makeAstNode(kind = astConstDecl, name = name, span = state.current.span), next = next, ok = true, fields = emptyNameSet(), fieldTypes = emptyParserStringMap(), params = params, paramTypes = paramTypes, returnTypeName = returnTypeName, locals = locals, localTypes = localTypes, types = types, returnIntegerText = returnSummary.valueText, returnLeftIntegerText = returnSummary.leftText, returnOperatorText = returnSummary.operatorText, returnRightIntegerText = returnSummary.rightText, returnSecondOperatorText = returnSummary.secondOperatorText, returnThirdIntegerText = returnSummary.thirdText, returnGroupSide = returnSummary.groupSide, returnThenIntegerText = returnSummary.thenText, returnElseIntegerText = returnSummary.elseText, returnCallName = returnSummary.callName, returnConstructName = returnSummary.constructName, returnConstructFieldNamesText = returnSummary.leftText, returnConstructFieldTypes = returnConstructFieldTypes, returnMemberName = returnSummary.memberName, returnIdentifierName = returnSummary.identifierName, returnLeftIdentifierName = returnSummary.leftIdentifierName, returnStringText = returnSummary.stringText, returnLogicalOperatorText = returnSummary.logicalOperatorText, returnRightOperatorText = returnSummary.rightOperatorText, returnRightSecondIntegerText = returnSummary.rightSecondIntegerText);
+    return makeParseMemberDetailsWithLocals(node = makeAstNode(kind = astConstDecl, name = name, span = state.current.span), next = next, ok = true, fields = emptyNameSet(), fieldTypes = emptyParserStringMap(), params = params, paramTypes = paramTypes, returnTypeName = returnTypeName, locals = locals, localTypes = localTypes, types = types, returnIntegerText = returnSummary.valueText, returnLeftIntegerText = returnSummary.leftText, returnOperatorText = returnSummary.operatorText, returnRightIntegerText = returnSummary.rightText, returnSecondOperatorText = returnSummary.secondOperatorText, returnThirdIntegerText = returnSummary.thirdText, returnGroupSide = returnSummary.groupSide, returnThenIntegerText = returnSummary.thenText, returnElseIntegerText = returnSummary.elseText, returnCallName = returnSummary.callName, returnConstructName = returnSummary.constructName, returnConstructFieldNamesText = returnSummary.leftText, returnConstructFieldTypes = returnConstructFieldTypes, returnMemberName = returnSummary.memberName, returnIdentifierName = returnSummary.identifierName, returnCallArgValuesText = returnSummary.callArgValuesText, returnLeftIdentifierName = returnSummary.leftIdentifierName, returnStringText = returnSummary.stringText, returnLogicalOperatorText = returnSummary.logicalOperatorText, returnRightOperatorText = returnSummary.rightOperatorText, returnRightSecondIntegerText = returnSummary.rightSecondIntegerText);
 };
 
 export const parseImportDecl = (state: ParserState): ParseResult => {

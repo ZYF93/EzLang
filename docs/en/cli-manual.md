@@ -139,11 +139,13 @@ name = "./plugin.py"
 args = ["release=true"]
 ```
 
-Plugins are Python build hooks. They do not replace the compiler frontend or backend; they observe build context before and after each output target.
+Plugins are Python build hooks. They do not replace the compiler frontend or backend; they can transform the merged source before analysis and can create auxiliary build artifacts from any hook through `context["emit"]`. `emit` is an artifact creation capability on the hook context, not a separate emitter stage; core semantic analysis and the built-in LLVM/object/link flow still run in the host compiler.
 
 Optional plugin functions:
 
 - `before_build(context)`
+- `transform_source(context)`: receives `context["source"]` and returns a replacement source string or `None`
+- `after_analyze(context)`
 - `after_build(context)`
 
-`context` contains `project`, `version`, `description`, `root`, `project_file`, `main`, `optimize`, `output`, and `sources`. `after_build` also includes `ir`, `object`, `executable`, `sdk_artifact`, and `extern_libs`. Each hook call also includes the current `plugin` and its `args`.
+`context` contains `project`, `version`, `description`, `root`, `project_file`, `main`, `optimize`, `output`, `sources`, and `emit`. `emit(name="path", content="...")` or `emit(name="path", data=b"...")` writes an artifact under `.ez-artifacts/` in the current output directory and returns its path. `emit` supports `kind="text" | "ir" | "object" | "executable" | "sdk"` and defaults to `text`. Plugin-created artifacts and built-in IR, object, executable, and SDK products are appended to `.ez-artifacts/manifest.tsv`; each row is `kind<TAB>path<TAB>size<TAB>sha256`. `transform_source` also receives `source`; `after_analyze` also receives `analysis_error_count` and `source_count`; `after_build` also includes `ir`, `object`, `executable`, `sdk_artifact`, and `extern_libs`. Each hook call also includes the current `stage`, `plugin`, and its `args`.

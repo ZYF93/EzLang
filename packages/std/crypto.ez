@@ -13,6 +13,8 @@ extern "@std/emcc/crypto.js" for emcc;
 // === 加密哈希 ===
 export declare const cryptoSha256: (data: Blob) => Blob?;
 export declare const cryptoSha512: (data: Blob) => Blob?;
+export declare const cryptoHex: (data: Blob) => Str;
+export declare const cryptoSha256Hex: (data: Blob) => Str;
 
 // === 哈希消息认证码 ===
 export declare const cryptoHmacSha256: (key: Blob, data: Blob) => Blob?;

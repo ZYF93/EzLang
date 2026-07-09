@@ -22,7 +22,7 @@ Reads `project.toml` in the project root, especially `[deps]`, and installs depe
 
 ### `ez build`
 
-Reads `project.toml` and builds the project. Each `[[output]]` target can cross-compile for a different architecture and operating system and writes artifacts into its configured `dir`. Python build hooks from `[[plugins]]` run before and after each output target through `before_build(context)` / `after_build(context)`.
+Reads `project.toml` and builds the project. Each `[[output]]` target can cross-compile for a different architecture and operating system and writes artifacts into its configured `dir`. Python build hooks from `[[plugins]]` can implement `before_build(context)`, `transform_source(context)`, `after_analyze(context)`, and `after_build(context)`, and any hook can create artifacts through `context["emit"]`.
 
 Native executable targets produce LLVM IR, object files, and a same-name executable. The link step compiles `extern "*.c"` sources and links object files, static libraries, dynamic libraries, frameworks, and system libraries. With `output.sdk`, the `emcc` target calls Emscripten `emcc` and passes `extern "*.js" for emcc` as `--js-library`. When Flow sleep, `race(pl)`, `parallel`, or emcc standard-library suspend sources introduce coroutine runtime code, the CLI automatically adds `-sASYNCIFY`. Android/iOS targets call SDK `clang` to compile C externs and link platform dynamic libraries. Without `output.sdk`, IR/object outputs are still kept for external build systems.
 
@@ -172,7 +172,7 @@ Build output target. It can be declared multiple times.
 
 ### `[[plugins]]`
 
-Python hooks for `ez build`. The plugin interface does not replace the frontend or backend; it observes build context before and after each output target.
+Python hooks for `ez build`. Plugins do not replace the compiler frontend or backend; they can transform the merged source before analysis and can create auxiliary build artifacts from any hook through `context["emit"]`. `emit` is an artifact creation capability on the hook context, not a separate emitter stage; core semantic analysis and the built-in LLVM/object/link flow still run in the host compiler.
 
 - `name` (string): Python module name, Python file path, or directory containing `plugin.py`. Relative paths are resolved against the project root; non-path names are loaded through Python import.
 - `args` (string array, optional): plugin arguments, provided as `context["args"]`.
@@ -180,9 +180,11 @@ Python hooks for `ez build`. The plugin interface does not replace the frontend 
 Optional exported functions:
 
 - `before_build(context)`: called before compiling the current output target.
+- `transform_source(context)`: called before semantic analysis, receives `context["source"]`, and returns a replacement source string or `None`.
+- `after_analyze(context)`: called after semantic analysis with `analysis_error_count` and `source_count`.
 - `after_build(context)`: called after writing IR/object/executable or SDK artifacts for the current target.
 
-`context` contains `project`, `version`, `description`, `root`, `project_file`, `main`, `optimize`, `output`, and `sources`. `after_build` also contains `ir`, `object`, `executable`, `sdk_artifact`, and `extern_libs`. Each hook call also includes the current `plugin` and its `args`.
+`context` contains `project`, `version`, `description`, `root`, `project_file`, `main`, `optimize`, `output`, `sources`, and `emit`. `emit(name="path", content="...")` or `emit(name="path", data=b"...")` writes an artifact under `.ez-artifacts/` in the current output directory and returns its path. `emit` supports `kind="text" | "ir" | "object" | "executable" | "sdk"` and defaults to `text`. Plugin-created artifacts and built-in IR, object, executable, and SDK products are appended to `.ez-artifacts/manifest.tsv`; each row is `kind<TAB>path<TAB>size<TAB>sha256`. `transform_source` also receives `source`; `after_analyze` also receives `analysis_error_count` and `source_count`; `after_build` also contains `ir`, `object`, `executable`, `sdk_artifact`, and `extern_libs`. Each hook call also includes the current `stage`, `plugin`, and its `args`.
 
 ### `[deps]`
 

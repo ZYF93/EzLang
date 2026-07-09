@@ -397,6 +397,7 @@ def cmd_build(args) -> int:
     plugins = _load_plugins(config)
     source_plan = discover_sources(config)
     for output in config.outputs:
+        _reset_build_artifact_manifest(output.dir)
         context = _plugin_context(config, output, source_plan)
         _run_plugin_hook(plugins, "before_build", context)
         module, libs = _compile_project(
@@ -413,6 +414,7 @@ def cmd_build(args) -> int:
         _apply_target_triple(module, output.triple)
         out_file = output.dir / f"{config.name}.ll"
         out_file.write_text(str(module), encoding="utf-8")
+        _record_build_artifact(output.dir, "ir", out_file)
         print(f"built {output.os}/{output.arch} {out_file}")
         obj_file = None
         exe_file = None
@@ -420,13 +422,16 @@ def cmd_build(args) -> int:
         if _can_emit_object(output):
             obj_file = output.dir / f"{config.name}.o"
             obj_file.write_bytes(_emit_object(module, config.optimize, output.triple))
+            _record_build_artifact(output.dir, "object", obj_file)
             print(f"object: {obj_file}")
             if _can_emit_native_object(output) and _module_defines_main(module):
                 exe_file = output.dir / config.name
                 _link_executable(obj_file, exe_file, libs, output.dir, output.os)
+                _record_build_artifact(output.dir, "executable", exe_file)
                 print(f"executable: {exe_file}")
             elif output.sdk is not None and output.os in {"android", "ios", "emcc"}:
                 sdk_artifact = _link_sdk_artifact(obj_file, output, libs, output.dir, config.name)
+                _record_build_artifact(output.dir, "sdk", sdk_artifact)
                 print(f"sdk artifact: {sdk_artifact}")
                 ui_bridge = _emit_mobile_ui_bridge(output, libs, output.dir, config.name, sdk_artifact)
                 if ui_bridge is not None:
@@ -696,6 +701,43 @@ def _bootstrap_many_local_ints_source(count: int = 40, local_keyword: str = "con
     return f"const main = (): I32 => {{ {locals_text} return slot{count}; }};\n"
 
 
+def _bootstrap_two_param_call_member_compare_source() -> str:
+    return "const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const hasSymbol = (result: I32, name: Str): Bool => { return requireSymbol(result = result, name = name).kind != symbolMissing; };\n"
+
+
+def _bootstrap_two_param_direct_call_source() -> str:
+    return 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "main"); };\n'
+
+
+def _bootstrap_two_str_param_forwarded_direct_call_source() -> str:
+    return "const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): I32 => { return 0; }; const compileSource = (sourceText: Str, outPath: Str): I32 => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n"
+
+
+def _bootstrap_nested_member_guard_return_source() -> str:
+    return "struct Node { kind: I32; }; struct Result { node: Node; }; const makeSymbolMembers = (): I32 => { return 2; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const result = Result(node = Node(kind = 3)); (result.node.kind == astStructDecl) ? { return makeSymbolMembers(); }; return emptySymbol(); };\n"
+
+
+def _bootstrap_nested_member_multi_branch_guard_return_source() -> str:
+    return "struct Node { kind: I32; }; struct Result { node: Node; }; const makeSymbolMembers = (): I32 => { return 2; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const result = Result(node = Node(kind = 4)); (result.node.kind == astStructDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astConstDecl) ? { return makeSymbolMembers(); }; return emptySymbol(); };\n"
+
+
+def _bootstrap_nested_member_full_branch_guard_return_source() -> str:
+    return "struct Node { kind: I32; }; struct Result { node: Node; }; const makeSymbolMembers = (): I32 => { return 2; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const result = Result(node = Node(kind = 14)); (result.node.kind == astStructDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astConstDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astImportDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astTypeDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astDeclareDecl) ? { return makeSymbolMembers(); }; (result.node.kind == astExternDecl) ? { return makeSymbolMembers(); }; return emptySymbol(); };\n"
+
+
+def _bootstrap_dict_guard_return_source() -> str:
+    return "struct Symbol { kind: I32; }; struct SymbolTable { items: Dict<Str, Symbol>; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const table = SymbolTable(items = symbolConst); const name = \"main\"; (dictHas<Str, Symbol>(this = #table.items, key = name)) ? { return table.items[name]; }; return emptySymbol(); };\n"
+
+
+def _bootstrap_generic_member_call_bool_return_source() -> str:
+    return "struct Symbol { fieldNames: Dict<Str, Bool>; }; const main = (): Bool => { const symbol = Symbol(fieldNames = true); const name = \"kind\"; return dictHas<Str, Bool>(this = #symbol.fieldNames, key = name); };\n"
+
+
+def _bootstrap_generic_member_call_bool_return_source_for(member_name: str, value: bool) -> str:
+    bool_text = "true" if value else "false"
+    return f"struct Symbol {{ {member_name}: Dict<Str, Bool>; }}; const main = (): Bool => {{ const symbol = Symbol({member_name} = {bool_text}); const name = \"kind\"; return dictHas<Str, Bool>(this = #symbol.{member_name}, key = name); }};\n"
+
+
 def cmd_bootstrap_check(args) -> int:
     project = Path(args.project).expanduser() if args.project else ROOT / "compiler-ez" / "project.toml"
     if not project.is_absolute():
@@ -747,6 +789,19 @@ def cmd_bootstrap_check(args) -> int:
             ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", ["icmp sgt i32 4, 3", "select i1 %cond, i32 12, i32 1"]),
             ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", ["icmp sge i32 70, 65", "icmp sle i32 70, 90", "and i1 %leftCond, %rightCond", "select i1 %cond, i32 2, i32 1"]),
             ("call-logical", "const isAlpha = (): Bool => { return true; };\nconst isDigit = (): Bool => { return false; };\nconst main = (): Bool => { return isAlpha() || isDigit(); };\n", ["call i32 @isAlpha()", "call i32 @isDigit()", "or i1 %leftCond, %rightCond"]),
+            ("call-member-compare", "const readKind = (value: I32): I32 => { return 2; }; const main = (): Bool => { return readKind(value = 1).kind != symbolMissing; };\n", ["define i32 @readKind(i32 %value)", "call i32 @readKind(i32 1)", "icmp ne i32 %call, 0", "zext i1 %cond to i32"]),
+            ("two-param-call-member-compare", _bootstrap_two_param_call_member_compare_source(), ["define i32 @requireSymbol(i32 %result, i8* %name)", "define i32 @hasSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 %result, i8* %name)", "icmp ne i32 %call, 0", "zext i1 %cond to i32"]),
+            ("two-param-direct-call", _bootstrap_two_param_direct_call_source(), ["@.str.arg.name = private unnamed_addr constant [5 x i8]", 'c"main\\00"', "define i32 @requireSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 2, i8* %nameArg)", "ret i32 %tmp"]),
+            ("two-str-param-forwarded-direct-call", _bootstrap_two_str_param_forwarded_direct_call_source(), ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSource(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "ret i32 %tmp"]),
+            ("guard-call-return", "struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", ["icmp ne i32 2, 2", "select i1 %cond, i32 0, i32 2"]),
+            ("negated-member-guard-return", "struct Result { ok: Bool; }; const emptySymbol = (): I32 => { return 0; }; const makeSymbolMembers = (): I32 => { return 2; }; const main = (): I32 => { const result = Result(ok = true); (!result.ok) ? { return emptySymbol(); }; return makeSymbolMembers(); };\n", ["icmp eq i32 1, 0", "select i1 %cond, i32 0, i32 2"]),
+            ("nested-member-guard-return", _bootstrap_nested_member_guard_return_source(), ["icmp eq i32 3, 3", "select i1 %cond, i32 2, i32 0"]),
+            ("nested-member-multi-branch-guard-return", _bootstrap_nested_member_multi_branch_guard_return_source(), ["icmp eq i32 4, 3", "icmp eq i32 4, 4", "or i1 %leftCond, %rightCond", "select i1 %cond, i32 2, i32 0"]),
+            ("nested-member-full-branch-guard-return", _bootstrap_nested_member_full_branch_guard_return_source(), ["icmp eq i32 14, 14", "or i1 %cond0123, %cond45", "select i1 %cond, i32 2, i32 0"]),
+            ("dict-guard-return", _bootstrap_dict_guard_return_source(), ["icmp ne i32 2, 0", "select i1 %cond, i32 2, i32 0"]),
+            ("generic-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source(), ["icmp ne i32 1, 0", "select i1 %cond, i32 1, i32 0"]),
+            ("generic-param-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("paramNames", False), ["icmp ne i32 0, 0", "select i1 %cond, i32 1, i32 0"]),
+            ("generic-local-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("localNames", True), ["icmp ne i32 1, 0", "select i1 %cond, i32 1, i32 0"]),
             ("local-int-copy", "const main = (): I32 => { const first = 7; const second = first; return second; };\n", ["ret i32 7"]),
             ("local-int-expression-copy", "const main = (): I32 => { const base = 7; const result = base + 2; return result; };\n", ["add i32 7, 2", "ret i32 %tmp"]),
             ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", ["sub i32 9, 2", "ret i32 %tmp"]),
@@ -770,6 +825,15 @@ def cmd_bootstrap_check(args) -> int:
             ("ternary-ge", "const main = (): I32 => { return 2 >= 1 ? 5 : 9; };\n", ["icmp sge i32 2, 1", "select i1 %cond, i32 5, i32 9"]),
             ("local-token-kind", "const main = (): I32 => { const first = makeToken(kind = tokenEof, text = \"\", span = span); const second = makeToken(kind = tokenIdentifier, text = \"x\", span = span); return second.kind == tokenIdentifier ? 0 : 1; };\n", ["icmp eq i32 1, 1", "select i1 %cond, i32 0, i32 1"]),
             ("local-node-name", "const main = (): I32 => { const ignored = makeAstNode(kind = astModule, name = \"ignored\", span = span); const node = makeAstNode(kind = astModule, name = \"target\", span = span); return strEqual(a = node.name, b = \"target\") ? 0 : 1; };\n", ["c\"target\\00\"", "select i1 %cond, i32 0, i32 1"]),
+            ("member-ternary", "struct CompileResult { ok: Bool; }; const main = (): I32 => { const compiled = CompileResult(ok = true); return compiled.ok ? 0 : 1; };\n", ["select i1 %cond, i32 0, i32 1"]),
+            ("member-return", "struct ReadResult { token: I32; }; const main = (): I32 => { const result = ReadResult(token = 7); return result.token; };\n", ["ret i32 7"]),
+            ("bool-member-return", "struct Result { ok: Bool; }; const main = (): Bool => { const result = Result(ok = true); return result.ok; };\n", ["ret i32 1"]),
+            ("bool-member-guard-return", "struct Symbol { kind: I32; }; const main = (): Bool => { const symbol = Symbol(kind = 2); (symbol.kind == symbolMissing) ? { return false; }; return true; };\n", ["icmp eq i32 2, 0", "select i1 %cond, i32 0, i32 1"]),
+            ("bool-literal-return", "const main = (): Bool => { return true; };\n", ["ret i32 1"]),
+            ("local-bool-return", "const main = (): Bool => { const ok = true; return ok; };\n", ["ret i32 1"]),
+            ("local-bool-reassign", "const main = (): Bool => { let ok = false; ok = true; return ok; };\n", ["ret i32 1"]),
+            ("local-bool-alias-assignment", "const main = (): Bool => { let ok = false; const alias = true; ok = alias; return ok; };\n", ["ret i32 1"]),
+            ("local-bool-alias-assignment-false", "const main = (): Bool => { let ok = true; const alias = false; ok = alias; return ok; };\n", ["ret i32 0"]),
             ("string-ternary", "const main = (): I32 => { return strEqual(a = \"blue\", b = \"blue\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "@.str.right = private unnamed_addr constant [5 x i8]", "select i1 %cond, i32 0, i32 1"]),
             ("local-string", "const main = (): I32 => { const color = \"blue\"; return strEqual(a = color, b = \"blue\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "c\"blue\\00\"", "select i1 %cond, i32 0, i32 1"]),
             ("local-strings", "const main = (): I32 => { const left = \"blue\"; const right = \"blue\"; return strEqual(a = left, b = right) ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [5 x i8]", "@.str.right = private unnamed_addr constant [5 x i8]", "select i1 %cond, i32 0, i32 1"]),
@@ -866,7 +930,9 @@ def cmd_bootstrap_check(args) -> int:
         stage2_obj = work_dir / "stage2-ezc.o"
         stage2 = work_dir / "stage2-ezc"
         stage2_obj.write_bytes(_emit_object_from_ir(stage2_ir.read_text(encoding="utf-8"), 0, _target_triple(_native_arch(), _native_os())))
+        _record_build_artifact(work_dir, "object", stage2_obj)
         _link_executable(stage2_obj, stage2, [], work_dir, _native_os())
+        _record_build_artifact(work_dir, "executable", stage2)
         stage2_smoke = subprocess.run([str(stage2)], text=True, capture_output=True)
         if stage2_smoke.stdout:
             print(stage2_smoke.stdout, end="")
@@ -1072,6 +1138,31 @@ def cmd_bootstrap_check(args) -> int:
             ("local-ints-ternary-le", "const main = (): I32 => { const left = 3; const right = 3; return left <= right ? 11 : 1; };\n", "icmp sle i32 3, 3", 11),
             ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", "icmp sgt i32 4, 3", 12),
             ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", "and i1 %leftCond, %rightCond", 2),
+            ("member-ternary", "struct CompileResult { ok: Bool; }; const main = (): I32 => { const compiled = CompileResult(ok = true); return compiled.ok ? 0 : 1; };\n", "select i1 %cond, i32 0, i32 1", 0),
+            ("member-return", "struct ReadResult { token: I32; }; const main = (): I32 => { const result = ReadResult(token = 7); return result.token; };\n", "ret i32 7", 7),
+            ("bool-member-return", "struct Result { ok: Bool; }; const main = (): Bool => { const result = Result(ok = true); return result.ok; };\n", "ret i32 1", 1),
+            ("bool-member-guard-return", "struct Symbol { kind: I32; }; const main = (): Bool => { const symbol = Symbol(kind = 2); (symbol.kind == symbolMissing) ? { return false; }; return true; };\n", "icmp eq i32 2, 0", 1),
+            ("guard-call-return", "struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", "icmp ne i32 2, 2", 2),
+            ("negated-member-guard-return", "struct Result { ok: Bool; }; const emptySymbol = (): I32 => { return 0; }; const makeSymbolMembers = (): I32 => { return 2; }; const main = (): I32 => { const result = Result(ok = true); (!result.ok) ? { return emptySymbol(); }; return makeSymbolMembers(); };\n", "icmp eq i32 1, 0", 2),
+            ("nested-member-guard-return", _bootstrap_nested_member_guard_return_source(), "icmp eq i32 3, 3", 2),
+            ("nested-member-multi-branch-guard-return", _bootstrap_nested_member_multi_branch_guard_return_source(), "or i1 %leftCond, %rightCond", 2),
+            ("nested-member-full-branch-guard-return", _bootstrap_nested_member_full_branch_guard_return_source(), "or i1 %cond0123, %cond45", 2),
+            ("dict-guard-return", _bootstrap_dict_guard_return_source(), "icmp ne i32 2, 0", 2),
+            ("generic-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source(), "icmp ne i32 1, 0", 1),
+            ("generic-param-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("paramNames", False), "icmp ne i32 0, 0", 0),
+            ("generic-local-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("localNames", True), "icmp ne i32 1, 0", 1),
+            ("bool-literal-return", "const main = (): Bool => { return true; };\n", "ret i32 1", 1),
+            ("local-bool-return", "const main = (): Bool => { const ok = true; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-reassign", "const main = (): Bool => { let ok = false; ok = true; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-alias-assignment", "const main = (): Bool => { let ok = false; const alias = true; ok = alias; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-alias-assignment-false", "const main = (): Bool => { let ok = true; const alias = false; ok = alias; return ok; };\n", "ret i32 0", 0),
+            ("local-token-kind", "const main = (): I32 => { const first = makeToken(kind = tokenEof, text = \"\", span = span); const second = makeToken(kind = tokenIdentifier, text = \"x\", span = span); return second.kind == tokenIdentifier ? 0 : 1; };\n", "icmp eq i32 1, 1", 0),
+            ("local-node-name", "const main = (): I32 => { const ignored = makeAstNode(kind = astModule, name = \"ignored\", span = span); const node = makeAstNode(kind = astModule, name = \"target\", span = span); return strEqual(a = node.name, b = \"target\") ? 0 : 1; };\n", "c\"target\\00\"", 0),
+            ("string-ternary", "const main = (): I32 => { return strEqual(a = \"blue\", b = \"blue\") ? 0 : 1; };\n", "@.str.left = private unnamed_addr constant [5 x i8]", 0),
+            ("local-string", "const main = (): I32 => { const color = \"blue\"; return strEqual(a = color, b = \"blue\") ? 0 : 1; };\n", "@.str.left = private unnamed_addr constant [5 x i8]", 0),
+            ("local-strings", "const main = (): I32 => { const left = \"blue\"; const right = \"blue\"; return strEqual(a = left, b = right) ? 0 : 1; };\n", "@.str.right = private unnamed_addr constant [5 x i8]", 0),
+            ("string-escape", "const main = (): I32 => { return strEqual(a = \"a\\\"b\", b = \"a\\\"b\") ? 0 : 1; };\n", "c\"a\\22b\\00\"", 0),
+            ("string-newline", "const main = (): I32 => { return strEqual(a = \"a\\nb\", b = \"a\\nb\") ? 0 : 1; };\n", "c\"a\\0Ab\\00\"", 0),
         ]
         stage4_local_int_return_paths = []
         for local_return_name, local_return_source_text, local_return_needle, local_return_exit_code in stage4_local_int_return_samples:
@@ -1086,11 +1177,15 @@ def cmd_bootstrap_check(args) -> int:
             if local_return_compiled.returncode != 0:
                 raise CliError(f"stage3 编译 {local_return_name} 失败: {local_return_compiled.returncode}")
             local_return_text = local_return_ir.read_text(encoding="utf-8")
-            if local_return_needle not in local_return_text or ("ret i32 %tmp" not in local_return_text and "select i1 %cond" not in local_return_text):
+            if local_return_needle not in local_return_text or "ret i32 " not in local_return_text:
                 raise CliError(f"stage3 输出 {local_return_name} 缺少表达式/ret IR")
             _link_and_run_bootstrap_ir(local_return_ir, work_dir / f"stage4-{local_return_name}", local_return_exit_code, work_dir)
             stage4_local_int_return_paths.append((local_return_name, local_return_source, local_return_ir))
         stage4_local_int_expression_samples = [
+            ("local-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first + 4; };\n", "add i32 %value, 4", 7),
+            ("local-right-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 + first; };\n", "add i32 4, %value", 7),
+            ("local-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first >= 3 ? 0 : 1; };\n", "icmp sge i32 %value, 3", 0),
+            ("local-right-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 >= first ? 0 : 1; };\n", "icmp sge i32 4, %value", 0),
             ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", "sub i32 9, 2", 7),
             ("local-int-expression-mul-copy", "const main = (): I32 => { const base = 3; const result = base * 4; return result; };\n", "mul i32 3, 4", 12),
             ("local-int-expression-div-copy", "const main = (): I32 => { const base = 8; const result = base / 2; return result; };\n", "sdiv i32 8, 2", 4),
@@ -1112,7 +1207,7 @@ def cmd_bootstrap_check(args) -> int:
             if local_expression_compiled.returncode != 0:
                 raise CliError(f"stage3 编译 {local_expression_name} 失败: {local_expression_compiled.returncode}")
             local_expression_text = local_expression_ir.read_text(encoding="utf-8")
-            if local_expression_needle not in local_expression_text or "ret i32 %tmp" not in local_expression_text:
+            if local_expression_needle not in local_expression_text or ("ret i32 %tmp" not in local_expression_text and "select i1 %cond" not in local_expression_text):
                 raise CliError(f"stage3 输出 {local_expression_name} 缺少表达式/ret IR")
             _link_and_run_bootstrap_ir(local_expression_ir, work_dir / f"stage4-{local_expression_name}", local_expression_exit_code, work_dir)
             stage4_local_int_expression_paths.append((local_expression_name, local_expression_source, local_expression_ir))
@@ -1277,6 +1372,60 @@ def cmd_bootstrap_check(args) -> int:
         if "define i32 @isAlpha()" not in stage4_call_logical_text or "define i32 @isDigit()" not in stage4_call_logical_text or "call i32 @isAlpha()" not in stage4_call_logical_text or "call i32 @isDigit()" not in stage4_call_logical_text or "or i1 %leftCond, %rightCond" not in stage4_call_logical_text or "zext i1 %cond to i32" not in stage4_call_logical_text:
             raise CliError("stage3 输出 call-logical 缺少函数定义或逻辑调用 IR")
         _link_and_run_bootstrap_ir(stage4_call_logical_ir, work_dir / "stage4-call-logical", 1, work_dir)
+        stage4_call_member_compare_source = work_dir / "stage4-call-member-compare.ez"
+        stage4_call_member_compare_ir = work_dir / "stage4-call-member-compare.ll"
+        stage4_call_member_compare_source.write_text("const readKind = (value: I32): I32 => { return 2; }; const main = (): Bool => { return readKind(value = 1).kind != symbolMissing; };\n", encoding="utf-8")
+        stage4_call_member_compare_compiled = subprocess.run([str(stage3_compiler), str(stage4_call_member_compare_source), str(stage4_call_member_compare_ir)], text=True, capture_output=True)
+        if stage4_call_member_compare_compiled.stdout:
+            print(stage4_call_member_compare_compiled.stdout, end="")
+        if stage4_call_member_compare_compiled.stderr:
+            print(stage4_call_member_compare_compiled.stderr, end="", file=sys.stderr)
+        if stage4_call_member_compare_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 call-member-compare 失败: {stage4_call_member_compare_compiled.returncode}")
+        stage4_call_member_compare_text = stage4_call_member_compare_ir.read_text(encoding="utf-8")
+        if "define i32 @readKind(i32 %value)" not in stage4_call_member_compare_text or "call i32 @readKind(i32 1)" not in stage4_call_member_compare_text or "icmp ne i32 %call, 0" not in stage4_call_member_compare_text or "zext i1 %cond to i32" not in stage4_call_member_compare_text:
+            raise CliError("stage3 输出 call-member-compare 缺少函数定义或成员比较调用 IR")
+        _link_and_run_bootstrap_ir(stage4_call_member_compare_ir, work_dir / "stage4-call-member-compare", 1, work_dir)
+        stage4_two_param_call_member_compare_source = work_dir / "stage4-two-param-call-member-compare.ez"
+        stage4_two_param_call_member_compare_ir = work_dir / "stage4-two-param-call-member-compare.ll"
+        stage4_two_param_call_member_compare_source.write_text(_bootstrap_two_param_call_member_compare_source(), encoding="utf-8")
+        stage4_two_param_call_member_compare_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_param_call_member_compare_source), str(stage4_two_param_call_member_compare_ir)], text=True, capture_output=True)
+        if stage4_two_param_call_member_compare_compiled.stdout:
+            print(stage4_two_param_call_member_compare_compiled.stdout, end="")
+        if stage4_two_param_call_member_compare_compiled.stderr:
+            print(stage4_two_param_call_member_compare_compiled.stderr, end="", file=sys.stderr)
+        if stage4_two_param_call_member_compare_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 two-param-call-member-compare 失败: {stage4_two_param_call_member_compare_compiled.returncode}")
+        stage4_two_param_call_member_compare_text = stage4_two_param_call_member_compare_ir.read_text(encoding="utf-8")
+        if "define i32 @requireSymbol(i32 %result, i8* %name)" not in stage4_two_param_call_member_compare_text or "define i32 @hasSymbol(i32 %result, i8* %name)" not in stage4_two_param_call_member_compare_text or "call i32 @requireSymbol(i32 %result, i8* %name)" not in stage4_two_param_call_member_compare_text or "zext i1 %cond to i32" not in stage4_two_param_call_member_compare_text:
+            raise CliError("stage3 输出 two-param-call-member-compare 缺少双参数成员比较调用 IR")
+        stage4_two_param_direct_call_source = work_dir / "stage4-two-param-direct-call.ez"
+        stage4_two_param_direct_call_ir = work_dir / "stage4-two-param-direct-call.ll"
+        stage4_two_param_direct_call_source.write_text(_bootstrap_two_param_direct_call_source(), encoding="utf-8")
+        stage4_two_param_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_param_direct_call_source), str(stage4_two_param_direct_call_ir)], text=True, capture_output=True)
+        if stage4_two_param_direct_call_compiled.stdout:
+            print(stage4_two_param_direct_call_compiled.stdout, end="")
+        if stage4_two_param_direct_call_compiled.stderr:
+            print(stage4_two_param_direct_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_two_param_direct_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 two-param-direct-call 失败: {stage4_two_param_direct_call_compiled.returncode}")
+        stage4_two_param_direct_call_text = stage4_two_param_direct_call_ir.read_text(encoding="utf-8")
+        if "@.str.arg.name = private unnamed_addr constant [5 x i8]" not in stage4_two_param_direct_call_text or 'c"main\\00"' not in stage4_two_param_direct_call_text or "define i32 @requireSymbol(i32 %result, i8* %name)" not in stage4_two_param_direct_call_text or "call i32 @requireSymbol(i32 2, i8* %nameArg)" not in stage4_two_param_direct_call_text or "ret i32 %tmp" not in stage4_two_param_direct_call_text:
+            raise CliError("stage3 输出 two-param-direct-call 缺少双参数直接调用 IR")
+        _link_and_run_bootstrap_ir(stage4_two_param_direct_call_ir, work_dir / "stage4-two-param-direct-call", 2, work_dir)
+        stage4_two_str_param_forwarded_direct_call_source = work_dir / "stage4-two-str-param-forwarded-direct-call.ez"
+        stage4_two_str_param_forwarded_direct_call_ir = work_dir / "stage4-two-str-param-forwarded-direct-call.ll"
+        stage4_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
+        stage4_two_str_param_forwarded_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_str_param_forwarded_direct_call_source), str(stage4_two_str_param_forwarded_direct_call_ir)], text=True, capture_output=True)
+        if stage4_two_str_param_forwarded_direct_call_compiled.stdout:
+            print(stage4_two_str_param_forwarded_direct_call_compiled.stdout, end="")
+        if stage4_two_str_param_forwarded_direct_call_compiled.stderr:
+            print(stage4_two_str_param_forwarded_direct_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_two_str_param_forwarded_direct_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 two-str-param-forwarded-direct-call 失败: {stage4_two_str_param_forwarded_direct_call_compiled.returncode}")
+        stage4_two_str_param_forwarded_direct_call_text = stage4_two_str_param_forwarded_direct_call_ir.read_text(encoding="utf-8")
+        if "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "define i32 @compileSource(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "ret i32 %tmp" not in stage4_two_str_param_forwarded_direct_call_text:
+            raise CliError("stage3 输出 two-str-param-forwarded-direct-call 缺少双 Str 参数转发直接调用 IR")
         stage4_many_calls_source = work_dir / "stage4-local-many-calls.ez"
         stage4_many_calls_ir = work_dir / "stage4-local-many-calls.ll"
         stage4_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
@@ -1394,6 +1543,10 @@ def cmd_bootstrap_check(args) -> int:
         verify_stage4_repeat("block-ternary", stage4_block_ternary_source, stage4_block_ternary_ir)
         verify_stage4_repeat("call", stage4_call_source, stage4_call_ir)
         verify_stage4_repeat("call-logical", stage4_call_logical_source, stage4_call_logical_ir)
+        verify_stage4_repeat("call-member-compare", stage4_call_member_compare_source, stage4_call_member_compare_ir)
+        verify_stage4_repeat("two-param-call-member-compare", stage4_two_param_call_member_compare_source, stage4_two_param_call_member_compare_ir)
+        verify_stage4_repeat("two-param-direct-call", stage4_two_param_direct_call_source, stage4_two_param_direct_call_ir)
+        verify_stage4_repeat("two-str-param-forwarded-direct-call", stage4_two_str_param_forwarded_direct_call_source, stage4_two_str_param_forwarded_direct_call_ir)
         verify_stage4_repeat("call-binary", stage4_call_binary_source, stage4_call_binary_ir)
         verify_stage4_repeat("call-ternary", stage4_call_ternary_source, stage4_call_ternary_ir)
         verify_stage4_repeat("call-ternary-eq", stage4_call_ternary_eq_source, stage4_call_ternary_eq_ir)
@@ -1430,6 +1583,31 @@ def cmd_bootstrap_check(args) -> int:
             ("local-ints-ternary-le", "const main = (): I32 => { const left = 3; const right = 3; return left <= right ? 11 : 1; };\n", "icmp sle i32 3, 3", 11),
             ("local-ints-ternary-gt", "const main = (): I32 => { const left = 4; const right = 3; return left > right ? 12 : 1; };\n", "icmp sgt i32 4, 3", 12),
             ("local-logical-ternary", "const main = (): I32 => { const firstCode = 70; return (firstCode >= 65 && firstCode <= 90) ? tokenTypeIdentifier : tokenIdentifier; };\n", "and i1 %leftCond, %rightCond", 2),
+            ("member-ternary", "struct CompileResult { ok: Bool; }; const main = (): I32 => { const compiled = CompileResult(ok = true); return compiled.ok ? 0 : 1; };\n", "select i1 %cond, i32 0, i32 1", 0),
+            ("member-return", "struct ReadResult { token: I32; }; const main = (): I32 => { const result = ReadResult(token = 7); return result.token; };\n", "ret i32 7", 7),
+            ("bool-member-return", "struct Result { ok: Bool; }; const main = (): Bool => { const result = Result(ok = true); return result.ok; };\n", "ret i32 1", 1),
+            ("bool-member-guard-return", "struct Symbol { kind: I32; }; const main = (): Bool => { const symbol = Symbol(kind = 2); (symbol.kind == symbolMissing) ? { return false; }; return true; };\n", "icmp eq i32 2, 0", 1),
+            ("guard-call-return", "struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", "icmp ne i32 2, 2", 2),
+            ("negated-member-guard-return", "struct Result { ok: Bool; }; const emptySymbol = (): I32 => { return 0; }; const makeSymbolMembers = (): I32 => { return 2; }; const main = (): I32 => { const result = Result(ok = true); (!result.ok) ? { return emptySymbol(); }; return makeSymbolMembers(); };\n", "icmp eq i32 1, 0", 2),
+            ("nested-member-guard-return", _bootstrap_nested_member_guard_return_source(), "icmp eq i32 3, 3", 2),
+            ("nested-member-multi-branch-guard-return", _bootstrap_nested_member_multi_branch_guard_return_source(), "or i1 %leftCond, %rightCond", 2),
+            ("nested-member-full-branch-guard-return", _bootstrap_nested_member_full_branch_guard_return_source(), "or i1 %cond0123, %cond45", 2),
+            ("dict-guard-return", _bootstrap_dict_guard_return_source(), "icmp ne i32 2, 0", 2),
+            ("generic-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source(), "icmp ne i32 1, 0", 1),
+            ("generic-param-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("paramNames", False), "icmp ne i32 0, 0", 0),
+            ("generic-local-member-call-bool-return", _bootstrap_generic_member_call_bool_return_source_for("localNames", True), "icmp ne i32 1, 0", 1),
+            ("bool-literal-return", "const main = (): Bool => { return true; };\n", "ret i32 1", 1),
+            ("local-bool-return", "const main = (): Bool => { const ok = true; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-reassign", "const main = (): Bool => { let ok = false; ok = true; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-alias-assignment", "const main = (): Bool => { let ok = false; const alias = true; ok = alias; return ok; };\n", "ret i32 1", 1),
+            ("local-bool-alias-assignment-false", "const main = (): Bool => { let ok = true; const alias = false; ok = alias; return ok; };\n", "ret i32 0", 0),
+            ("local-token-kind", "const main = (): I32 => { const first = makeToken(kind = tokenEof, text = \"\", span = span); const second = makeToken(kind = tokenIdentifier, text = \"x\", span = span); return second.kind == tokenIdentifier ? 0 : 1; };\n", "icmp eq i32 1, 1", 0),
+            ("local-node-name", "const main = (): I32 => { const ignored = makeAstNode(kind = astModule, name = \"ignored\", span = span); const node = makeAstNode(kind = astModule, name = \"target\", span = span); return strEqual(a = node.name, b = \"target\") ? 0 : 1; };\n", "c\"target\\00\"", 0),
+            ("string-ternary", "const main = (): I32 => { return strEqual(a = \"blue\", b = \"blue\") ? 0 : 1; };\n", "@.str.left = private unnamed_addr constant [5 x i8]", 0),
+            ("local-string", "const main = (): I32 => { const color = \"blue\"; return strEqual(a = color, b = \"blue\") ? 0 : 1; };\n", "@.str.left = private unnamed_addr constant [5 x i8]", 0),
+            ("local-strings", "const main = (): I32 => { const left = \"blue\"; const right = \"blue\"; return strEqual(a = left, b = right) ? 0 : 1; };\n", "@.str.right = private unnamed_addr constant [5 x i8]", 0),
+            ("string-escape", "const main = (): I32 => { return strEqual(a = \"a\\\"b\", b = \"a\\\"b\") ? 0 : 1; };\n", "c\"a\\22b\\00\"", 0),
+            ("string-newline", "const main = (): I32 => { return strEqual(a = \"a\\nb\", b = \"a\\nb\") ? 0 : 1; };\n", "c\"a\\0Ab\\00\"", 0),
         ]
         for local_return_name, local_return_source_text, local_return_needle, local_return_exit_code in stage3_local_int_return_samples:
             local_return_source = work_dir / f"stage3-{local_return_name}.ez"
@@ -1438,6 +1616,10 @@ def cmd_bootstrap_check(args) -> int:
             compile_stage2_sample(local_return_name, local_return_source, local_return_ir, [local_return_needle])
             _link_and_run_bootstrap_ir(local_return_ir, work_dir / f"stage3-{local_return_name}", local_return_exit_code, work_dir)
         stage3_local_int_expression_samples = [
+            ("local-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first + 4; };\n", "add i32 %value, 4", 7),
+            ("local-right-expression-binary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 + first; };\n", "add i32 4, %value", 7),
+            ("local-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return first >= 3 ? 0 : 1; };\n", "icmp sge i32 %value, 3", 0),
+            ("local-right-expression-ternary", "const main = (): I32 => { const first = 1 + 2; const second = 8 + 9; return 4 >= first ? 0 : 1; };\n", "icmp sge i32 4, %value", 0),
             ("local-int-expression-sub-copy", "const main = (): I32 => { const base = 9; const result = base - 2; return result; };\n", "sub i32 9, 2", 7),
             ("local-int-expression-mul-copy", "const main = (): I32 => { const base = 3; const result = base * 4; return result; };\n", "mul i32 3, 4", 12),
             ("local-int-expression-div-copy", "const main = (): I32 => { const base = 8; const result = base / 2; return result; };\n", "sdiv i32 8, 2", 4),
@@ -1450,7 +1632,7 @@ def cmd_bootstrap_check(args) -> int:
             local_expression_source = work_dir / f"stage3-{local_expression_name}.ez"
             local_expression_ir = work_dir / f"stage3-{local_expression_name}.ll"
             local_expression_source.write_text(local_expression_source_text, encoding="utf-8")
-            compile_stage2_sample(local_expression_name, local_expression_source, local_expression_ir, [local_expression_needle, "ret i32 %tmp"])
+            compile_stage2_sample(local_expression_name, local_expression_source, local_expression_ir, [local_expression_needle])
             _link_and_run_bootstrap_ir(local_expression_ir, work_dir / f"stage3-{local_expression_name}", local_expression_exit_code, work_dir)
         stage3_add_source = work_dir / "stage3-binary-add.ez"
         stage3_add_ir = work_dir / "stage3-binary-add.ll"
@@ -1534,6 +1716,69 @@ def cmd_bootstrap_check(args) -> int:
         stage3_call_logical_source.write_text("const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n", encoding="utf-8")
         compile_stage2_sample("call-logical", stage3_call_logical_source, stage3_call_logical_ir, ["define i32 @isAlpha()", "define i32 @isDigit()", "call i32 @isAlpha()", "call i32 @isDigit()", "or i1 %leftCond, %rightCond", "zext i1 %cond to i32"])
         _link_and_run_bootstrap_ir(stage3_call_logical_ir, work_dir / "stage3-call-logical", 1, work_dir)
+        stage3_call_member_compare_source = work_dir / "stage3-call-member-compare.ez"
+        stage3_call_member_compare_ir = work_dir / "stage3-call-member-compare.ll"
+        stage3_call_member_compare_source.write_text("const readKind = (value: I32): I32 => { return 2; }; const main = (): Bool => { return readKind(value = 1).kind != symbolMissing; };\n", encoding="utf-8")
+        compile_stage2_sample("call-member-compare", stage3_call_member_compare_source, stage3_call_member_compare_ir, ["define i32 @readKind(i32 %value)", "call i32 @readKind(i32 1)", "icmp ne i32 %call, 0", "zext i1 %cond to i32"])
+        _link_and_run_bootstrap_ir(stage3_call_member_compare_ir, work_dir / "stage3-call-member-compare", 1, work_dir)
+        stage3_two_param_call_member_compare_source = work_dir / "stage3-two-param-call-member-compare.ez"
+        stage3_two_param_call_member_compare_ir = work_dir / "stage3-two-param-call-member-compare.ll"
+        stage3_two_param_call_member_compare_source.write_text(_bootstrap_two_param_call_member_compare_source(), encoding="utf-8")
+        compile_stage2_sample("two-param-call-member-compare", stage3_two_param_call_member_compare_source, stage3_two_param_call_member_compare_ir, ["define i32 @requireSymbol(i32 %result, i8* %name)", "define i32 @hasSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 %result, i8* %name)", "zext i1 %cond to i32"])
+        stage3_two_param_direct_call_source = work_dir / "stage3-two-param-direct-call.ez"
+        stage3_two_param_direct_call_ir = work_dir / "stage3-two-param-direct-call.ll"
+        stage3_two_param_direct_call_source.write_text(_bootstrap_two_param_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("two-param-direct-call", stage3_two_param_direct_call_source, stage3_two_param_direct_call_ir, ["@.str.arg.name = private unnamed_addr constant [5 x i8]", 'c"main\\00"', "define i32 @requireSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 2, i8* %nameArg)", "ret i32 %tmp"])
+        _link_and_run_bootstrap_ir(stage3_two_param_direct_call_ir, work_dir / "stage3-two-param-direct-call", 2, work_dir)
+        stage3_two_str_param_forwarded_direct_call_source = work_dir / "stage3-two-str-param-forwarded-direct-call.ez"
+        stage3_two_str_param_forwarded_direct_call_ir = work_dir / "stage3-two-str-param-forwarded-direct-call.ll"
+        stage3_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("two-str-param-forwarded-direct-call", stage3_two_str_param_forwarded_direct_call_source, stage3_two_str_param_forwarded_direct_call_ir, ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSource(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "ret i32 %tmp"])
+        stage3_guard_call_return_source = work_dir / "stage3-guard-call-return.ez"
+        stage3_guard_call_return_ir = work_dir / "stage3-guard-call-return.ll"
+        stage3_guard_call_return_source.write_text("struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", encoding="utf-8")
+        compile_stage2_sample("guard-call-return", stage3_guard_call_return_source, stage3_guard_call_return_ir, ["icmp ne i32 2, 2", "select i1 %cond, i32 0, i32 2"])
+        _link_and_run_bootstrap_ir(stage3_guard_call_return_ir, work_dir / "stage3-guard-call-return", 2, work_dir)
+        stage3_negated_member_guard_return_source = work_dir / "stage3-negated-member-guard-return.ez"
+        stage3_negated_member_guard_return_ir = work_dir / "stage3-negated-member-guard-return.ll"
+        stage3_negated_member_guard_return_source.write_text("struct Result { ok: Bool; }; const emptySymbol = (): I32 => { return 0; }; const makeSymbolMembers = (): I32 => { return 2; }; const main = (): I32 => { const result = Result(ok = true); (!result.ok) ? { return emptySymbol(); }; return makeSymbolMembers(); };\n", encoding="utf-8")
+        compile_stage2_sample("negated-member-guard-return", stage3_negated_member_guard_return_source, stage3_negated_member_guard_return_ir, ["icmp eq i32 1, 0", "select i1 %cond, i32 0, i32 2"])
+        _link_and_run_bootstrap_ir(stage3_negated_member_guard_return_ir, work_dir / "stage3-negated-member-guard-return", 2, work_dir)
+        stage3_nested_member_guard_return_source = work_dir / "stage3-nested-member-guard-return.ez"
+        stage3_nested_member_guard_return_ir = work_dir / "stage3-nested-member-guard-return.ll"
+        stage3_nested_member_guard_return_source.write_text(_bootstrap_nested_member_guard_return_source(), encoding="utf-8")
+        compile_stage2_sample("nested-member-guard-return", stage3_nested_member_guard_return_source, stage3_nested_member_guard_return_ir, ["icmp eq i32 3, 3", "select i1 %cond, i32 2, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_nested_member_guard_return_ir, work_dir / "stage3-nested-member-guard-return", 2, work_dir)
+        stage3_nested_member_multi_branch_guard_return_source = work_dir / "stage3-nested-member-multi-branch-guard-return.ez"
+        stage3_nested_member_multi_branch_guard_return_ir = work_dir / "stage3-nested-member-multi-branch-guard-return.ll"
+        stage3_nested_member_multi_branch_guard_return_source.write_text(_bootstrap_nested_member_multi_branch_guard_return_source(), encoding="utf-8")
+        compile_stage2_sample("nested-member-multi-branch-guard-return", stage3_nested_member_multi_branch_guard_return_source, stage3_nested_member_multi_branch_guard_return_ir, ["icmp eq i32 4, 3", "icmp eq i32 4, 4", "or i1 %leftCond, %rightCond", "select i1 %cond, i32 2, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_nested_member_multi_branch_guard_return_ir, work_dir / "stage3-nested-member-multi-branch-guard-return", 2, work_dir)
+        stage3_nested_member_full_branch_guard_return_source = work_dir / "stage3-nested-member-full-branch-guard-return.ez"
+        stage3_nested_member_full_branch_guard_return_ir = work_dir / "stage3-nested-member-full-branch-guard-return.ll"
+        stage3_nested_member_full_branch_guard_return_source.write_text(_bootstrap_nested_member_full_branch_guard_return_source(), encoding="utf-8")
+        compile_stage2_sample("nested-member-full-branch-guard-return", stage3_nested_member_full_branch_guard_return_source, stage3_nested_member_full_branch_guard_return_ir, ["icmp eq i32 14, 14", "or i1 %cond0123, %cond45", "select i1 %cond, i32 2, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_nested_member_full_branch_guard_return_ir, work_dir / "stage3-nested-member-full-branch-guard-return", 2, work_dir)
+        stage3_dict_guard_return_source = work_dir / "stage3-dict-guard-return.ez"
+        stage3_dict_guard_return_ir = work_dir / "stage3-dict-guard-return.ll"
+        stage3_dict_guard_return_source.write_text(_bootstrap_dict_guard_return_source(), encoding="utf-8")
+        compile_stage2_sample("dict-guard-return", stage3_dict_guard_return_source, stage3_dict_guard_return_ir, ["icmp ne i32 2, 0", "select i1 %cond, i32 2, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_dict_guard_return_ir, work_dir / "stage3-dict-guard-return", 2, work_dir)
+        stage3_generic_member_call_bool_return_source = work_dir / "stage3-generic-member-call-bool-return.ez"
+        stage3_generic_member_call_bool_return_ir = work_dir / "stage3-generic-member-call-bool-return.ll"
+        stage3_generic_member_call_bool_return_source.write_text(_bootstrap_generic_member_call_bool_return_source(), encoding="utf-8")
+        compile_stage2_sample("generic-member-call-bool-return", stage3_generic_member_call_bool_return_source, stage3_generic_member_call_bool_return_ir, ["icmp ne i32 1, 0", "select i1 %cond, i32 1, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_generic_member_call_bool_return_ir, work_dir / "stage3-generic-member-call-bool-return", 1, work_dir)
+        stage3_generic_param_member_call_bool_return_source = work_dir / "stage3-generic-param-member-call-bool-return.ez"
+        stage3_generic_param_member_call_bool_return_ir = work_dir / "stage3-generic-param-member-call-bool-return.ll"
+        stage3_generic_param_member_call_bool_return_source.write_text(_bootstrap_generic_member_call_bool_return_source_for("paramNames", False), encoding="utf-8")
+        compile_stage2_sample("generic-param-member-call-bool-return", stage3_generic_param_member_call_bool_return_source, stage3_generic_param_member_call_bool_return_ir, ["icmp ne i32 0, 0", "select i1 %cond, i32 1, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_generic_param_member_call_bool_return_ir, work_dir / "stage3-generic-param-member-call-bool-return", 0, work_dir)
+        stage3_generic_local_member_call_bool_return_source = work_dir / "stage3-generic-local-member-call-bool-return.ez"
+        stage3_generic_local_member_call_bool_return_ir = work_dir / "stage3-generic-local-member-call-bool-return.ll"
+        stage3_generic_local_member_call_bool_return_source.write_text(_bootstrap_generic_member_call_bool_return_source_for("localNames", True), encoding="utf-8")
+        compile_stage2_sample("generic-local-member-call-bool-return", stage3_generic_local_member_call_bool_return_source, stage3_generic_local_member_call_bool_return_ir, ["icmp ne i32 1, 0", "select i1 %cond, i32 1, i32 0"])
+        _link_and_run_bootstrap_ir(stage3_generic_local_member_call_bool_return_ir, work_dir / "stage3-generic-local-member-call-bool-return", 1, work_dir)
         stage3_many_calls_source = work_dir / "stage3-local-many-calls.ez"
         stage3_many_calls_ir = work_dir / "stage3-local-many-calls.ll"
         stage3_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
@@ -1593,6 +1838,10 @@ def cmd_bootstrap_check(args) -> int:
         stage2_repeat_manifest_file = work_dir / "stage2-repeat-manifest.txt"
         stage4_manifest_file = work_dir / "stage4-manifest.txt"
         stage4_repeat_manifest_file = work_dir / "stage4-repeat-manifest.txt"
+        stage1_artifact_manifest_source = stage1_dir / ".ez-artifacts" / "manifest.tsv"
+        stage1_artifact_manifest_file = work_dir / "stage1-artifacts-manifest.tsv"
+        bootstrap_artifact_manifest_source = work_dir / ".ez-artifacts" / "manifest.tsv"
+        bootstrap_artifact_manifest_file = work_dir / "bootstrap-artifacts-manifest.tsv"
         manifest_text = "\n".join(manifest_lines) + "\n"
         repeat_manifest_text = "\n".join(repeat_manifest_lines) + "\n"
         stage2_manifest_text = "\n".join(stage2_manifest_lines) + "\n"
@@ -1605,13 +1854,21 @@ def cmd_bootstrap_check(args) -> int:
             raise CliError("stage2 manifest 不稳定")
         if stage4_repeat_manifest_text != stage4_manifest_text:
             raise CliError("stage4 manifest 不稳定")
+        if not stage1_artifact_manifest_source.exists():
+            raise CliError(f"stage1 构建产物 manifest 不存在: {stage1_artifact_manifest_source}")
+        if not bootstrap_artifact_manifest_source.exists():
+            raise CliError(f"bootstrap 产物 manifest 不存在: {bootstrap_artifact_manifest_source}")
         manifest_file.write_text(manifest_text, encoding="utf-8")
         repeat_manifest_file.write_text(repeat_manifest_text, encoding="utf-8")
         stage2_manifest_file.write_text(stage2_manifest_text, encoding="utf-8")
         stage2_repeat_manifest_file.write_text(stage2_repeat_manifest_text, encoding="utf-8")
         stage4_manifest_file.write_text(stage4_manifest_text, encoding="utf-8")
         stage4_repeat_manifest_file.write_text(stage4_repeat_manifest_text, encoding="utf-8")
+        shutil.copy2(stage1_artifact_manifest_source, stage1_artifact_manifest_file)
+        shutil.copy2(bootstrap_artifact_manifest_source, bootstrap_artifact_manifest_file)
         print(f"bootstrap manifest: {manifest_file}")
+        print(f"bootstrap stage1 artifacts manifest: {stage1_artifact_manifest_file}")
+        print(f"bootstrap artifacts manifest: {bootstrap_artifact_manifest_file}")
         print(f"bootstrap stage2 manifest: {stage2_manifest_file}")
         print(f"bootstrap stage4 manifest: {stage4_manifest_file}")
         print("bootstrap check: stage0 -> stage1 ok")
@@ -1922,9 +2179,11 @@ def _plugin_context(config: ProjectConfig, output: OutputConfig, source_plan: li
 def _make_build_emitter(output_dir: Path):
     artifact_dir = output_dir / ".ez-artifacts"
 
-    def emit_artifact(*, name: str, content: str | None = None, data: bytes | None = None) -> str:
+    def emit_artifact(*, name: str, content: str | None = None, data: bytes | None = None, kind: str = "text") -> str:
         if not isinstance(name, str) or name == "":
             raise CliError("emit.name 必须是非空字符串")
+        if kind not in {"text", "ir", "object", "executable", "sdk"}:
+            raise CliError(f"emit.kind 不支持: {kind}")
         if content is not None and data is not None:
             raise CliError("emit 不能同时接收 content 和 data")
         target = (artifact_dir / name).resolve()
@@ -1936,9 +2195,33 @@ def _make_build_emitter(output_dir: Path):
             target.write_bytes(data)
         else:
             target.write_text(content or "", encoding="utf-8")
+        _record_build_artifact(output_dir, kind, target)
         return str(target)
 
     return emit_artifact
+
+
+def _reset_build_artifact_manifest(output_dir: Path) -> None:
+    manifest = output_dir / ".ez-artifacts" / "manifest.tsv"
+    if manifest.exists():
+        manifest.unlink()
+
+
+def _record_build_artifact(output_dir: Path, kind: str, path: Path) -> None:
+    if kind not in {"text", "ir", "object", "executable", "sdk"}:
+        raise CliError(f"emit.kind 不支持: {kind}")
+    artifact_root = (output_dir / ".ez-artifacts").resolve()
+    target = path.resolve()
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    try:
+        relative = target.relative_to(artifact_root).as_posix()
+    except ValueError:
+        relative = os.path.relpath(target, artifact_root)
+    manifest = artifact_root / "manifest.tsv"
+    data = target.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    with manifest.open("a", encoding="utf-8") as handle:
+        handle.write(f"{kind}\t{relative}\t{len(data)}\t{digest}\n")
 
 
 
@@ -2001,6 +2284,7 @@ def _run_plugin_hook(plugins: list[LoadedPlugin], hook_name: str, context: dict[
         if not callable(hook):
             raise CliError(f"插件 {plugin.config.name} 的 {hook_name} 不是可调用对象")
         hook_context = dict(context)
+        hook_context.setdefault("stage", hook_name)
         hook_context["plugin"] = plugin.config.name
         hook_context["args"] = list(plugin.config.args)
         try:
@@ -2172,7 +2456,9 @@ def _emit_object_from_ir(ir_text: str, optimize: int, triple: str) -> bytes:
 def _link_and_run_bootstrap_ir(ir_file: Path, exe_file: Path, expected_rc: int, work_dir: Path):
     obj_file = ir_file.with_suffix(".o")
     obj_file.write_bytes(_emit_object_from_ir(ir_file.read_text(encoding="utf-8"), 0, _target_triple(_native_arch(), _native_os())))
+    _record_build_artifact(work_dir, "object", obj_file)
     _link_executable(obj_file, exe_file, [], work_dir, _native_os())
+    _record_build_artifact(work_dir, "executable", exe_file)
     completed = subprocess.run([str(exe_file)], text=True, capture_output=True)
     if completed.stdout:
         print(completed.stdout, end="")

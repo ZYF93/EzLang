@@ -139,9 +139,11 @@ name = "./plugin.py"
 args = ["release=true"]
 ```
 
-插件是 Python 构建 hook，不替换编译器前端或后端，只在每个输出目标构建前后观察构建上下文并执行自定义脚本。插件模块可实现：
+插件是 Python 构建 hook。当前插件不替换编译器前端或后端；插件可以在编译前转换合并后的源码，也可以在任意 hook 中通过 `context["emit"]` 创建构建辅助产物。`emit` 是 hook context 上的产物创建能力，不是独立的 emitter 阶段；核心语义分析和内置 LLVM/object/link 流程仍由宿主编译器执行。插件模块可实现：
 
 - `before_build(context)`
+- `transform_source(context)`：接收 `context["source"]`，返回新的源码字符串或 `None`
+- `after_analyze(context)`
 - `after_build(context)`
 
-`context` 包含 `project`、`version`、`description`、`root`、`project_file`、`main`、`optimize`、`output`、`sources`；`after_build` 还包含 `ir`、`object`、`executable`、`sdk_artifact`、`extern_libs`，并在每次 hook 调用时附加当前 `plugin` 与该插件的 `args`。
+`context` 包含 `project`、`version`、`description`、`root`、`project_file`、`main`、`optimize`、`output`、`sources`、`emit`；`emit(name="path", content="...")` 或 `emit(name="path", data=b"...")` 会把产物写入当前输出目录的 `.ez-artifacts/` 下并返回产物路径。`emit` 支持 `kind="text" | "ir" | "object" | "executable" | "sdk"`，默认是 `text`。插件创建的产物和内置构建生成的 IR、object、executable、SDK 产物都会追加记录到 `.ez-artifacts/manifest.tsv`，每行格式为 `kind<TAB>path<TAB>size<TAB>sha256`。`transform_source` 额外包含 `source`；`after_analyze` 额外包含 `analysis_error_count`、`source_count`；`after_build` 还包含 `ir`、`object`、`executable`、`sdk_artifact`、`extern_libs`。每次 hook 调用时都会附加当前 `stage`、`plugin` 与该插件的 `args`。

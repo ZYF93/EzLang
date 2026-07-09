@@ -74,6 +74,30 @@ static OptBlob ez_blob_result(uint8_t *data, size_t size) {
     return (OptBlob){true, {data, (int64_t)size}};
 }
 
+static char *ez_strdup_safe(const char *src) {
+    if (!src) src = "";
+    size_t len = strlen(src);
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    memcpy(out, src, len + 1);
+    return out;
+}
+
+static const char *ez_hex_blob(const Blob *data) {
+    static const char hex[] = "0123456789abcdef";
+    if (!data || data->size <= 0 || !data->data) return ez_strdup_safe("");
+    if ((uint64_t)data->size > (SIZE_MAX - 1) / 2) return NULL;
+    size_t size = (size_t)data->size;
+    char *out = (char *)malloc(size * 2 + 1);
+    if (!out) return NULL;
+    for (size_t i = 0; i < size; ++i) {
+        out[i * 2] = hex[data->data[i] >> 4];
+        out[i * 2 + 1] = hex[data->data[i] & 0x0F];
+    }
+    out[size * 2] = '\0';
+    return out;
+}
+
 #if EZ_CRYPTO_HAS_COMMONCRYPTO
 typedef unsigned char *(*EzCCDigestFn)(const void *, CC_LONG, unsigned char *);
 
@@ -338,6 +362,18 @@ OptBlob cryptoSha512(const Blob *data) {
     }
 #endif
     return ez_portable_digest_alloc(data, 64, ez_sha512_digest_bytes);
+}
+
+const char *cryptoHex(const Blob *data) {
+    return ez_hex_blob(data);
+}
+
+const char *cryptoSha256Hex(const Blob *data) {
+    OptBlob digest = cryptoSha256(data);
+    if (!digest.ok) return ez_strdup_safe("");
+    const char *out = ez_hex_blob(&digest.value);
+    free(digest.value.data);
+    return out;
 }
 
 OptBlob cryptoHmacSha256(const Blob *key, const Blob *data) {

@@ -14,6 +14,12 @@
     return HEAPU8.slice(dataPtr, dataPtr + size);
   }
 
+  function hexBytes(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; ++i) out += bytes[i].toString(16).padStart(2, '0');
+    return out;
+  }
+
   function writeBlob(ptr, bytes) {
     var dataPtr = 0;
     if (bytes && bytes.length > 0) {
@@ -320,6 +326,14 @@
     cryptoSha512: function (ret, data) {
       var out = digest('sha512', data);
       writeOptBlob(ret, !!out, out);
+    },
+    cryptoHex: function (data) {
+      var bytes = blobBytes(data);
+      return stringToNewUTF8(bytes ? hexBytes(bytes) : '');
+    },
+    cryptoSha256Hex: function (data) {
+      var out = digest('sha256', data);
+      return stringToNewUTF8(out ? hexBytes(out) : '');
     },
     cryptoHmacSha256: function (ret, key, data) {
       var out = hmac('sha256', key, data);

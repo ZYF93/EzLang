@@ -19,7 +19,7 @@ EzLang 提供了开箱即用的命令行工具链（CLI），并采用 `project.
 `ez install -g` 会把版本依赖安装到全局缓存 `$EZLANG_HOME/deps/<name>/<version>`；未设置 `EZLANG_HOME` 时使用 `~/.ez/deps/<name>/<version>`。`-g` 不接受本地路径依赖或 Workspace 依赖。编译和运行解析版本依赖时会同时查找项目本地 `.ez/deps` 与全局缓存。
 
 ### `ez build`
-读取 `project.toml`，执行项目的编译与构建。该命令会根据配置中的 `[[output]]` 节点执行交叉编译，生成对应架构和操作系统的产物，并输出到指定的 `dir` 目录中。同时也会根据 `[[plugins]]` 配置项加载 Python 构建 hook，在每个输出目标的构建前后调用 `before_build(context)` / `after_build(context)`。
+读取 `project.toml`，执行项目的编译与构建。该命令会根据配置中的 `[[output]]` 节点执行交叉编译，生成对应架构和操作系统的产物，并输出到指定的 `dir` 目录中。同时也会根据 `[[plugins]]` 配置项加载 Python 构建 hook，支持 `before_build(context)`、`transform_source(context)`、`after_analyze(context)` 与 `after_build(context)`，并允许任意 hook 通过 `context["emit"]` 创建产物。
 
 本机可执行目标会生成 LLVM IR、对象文件和同名可执行文件；链接阶段会编译 `extern "*.c"` 源码，链接对象文件、静态库、动态库、framework 与系统库。配置 `output.sdk` 后，`emcc` 目标会调用 Emscripten `emcc` 并把 `extern "*.js" for emcc` 作为 `--js-library` 传入；当 flow sleep、`race(pl)`、`parallel` 或 emcc 标准库 suspend source 引入协程运行时时，CLI 会自动追加 `-sASYNCIFY`。Android/iOS 目标会调用 SDK 内的 `clang` 编译 C extern 并链接平台动态库。未配置 `output.sdk` 时仍保留 IR/对象文件输出，便于外部构建系统接手。
 
@@ -155,15 +155,17 @@ search_paths = ["C:/Program Files/MyLib/lib"]
   ```
 
 ### `[[plugins]]`
-配置 `ez build` 构建过程中使用的 Python hook（数组对象）。当前插件接口不替换编译器前端或后端，只在每个输出目标构建前后观察构建上下文并执行自定义脚本。
+配置 `ez build` 构建过程中使用的 Python hook（数组对象）。当前插件不替换编译器前端或后端；插件可以在编译前转换合并后的源码，也可以在任意 hook 中通过 `context["emit"]` 创建构建辅助产物。`emit` 是 hook context 上的产物创建能力，不是独立的 emitter 阶段；核心语义分析和内置 LLVM/object/link 流程仍由宿主编译器执行。
 * `name` (字符串)：插件模块名、Python 文件路径或包含 `plugin.py` 的目录。相对路径按项目根目录解析；非路径名称通过 Python import 加载。
 * `args` (字符串数组 - 可选)：传递给插件的参数。调用 hook 时会通过 `context["args"]` 提供。
 
 插件模块可导出以下可选函数：
 * `before_build(context)`：编译当前输出目标前调用。
+* `transform_source(context)`：语义分析前调用，接收 `context["source"]`，返回新的源码字符串或 `None`。
+* `after_analyze(context)`：语义分析后调用，`context` 包含 `analysis_error_count` 与 `source_count`。
 * `after_build(context)`：当前输出目标写出 IR/对象文件、可执行文件或 SDK 产物后调用。
 
-`context` 包含 `project`、`version`、`description`、`root`、`project_file`、`main`、`optimize`、`output`、`sources`；`after_build` 还包含 `ir`、`object`、`executable`、`sdk_artifact`、`extern_libs`，并在每次 hook 调用时附加当前 `plugin` 与该插件的 `args`。
+`context` 包含 `project`、`version`、`description`、`root`、`project_file`、`main`、`optimize`、`output`、`sources`、`emit`；`emit(name="path", content="...")` 或 `emit(name="path", data=b"...")` 会把产物写入当前输出目录的 `.ez-artifacts/` 下并返回产物路径。`emit` 支持 `kind="text" | "ir" | "object" | "executable" | "sdk"`，默认是 `text`。插件创建的产物和内置构建生成的 IR、object、executable、SDK 产物都会追加记录到 `.ez-artifacts/manifest.tsv`，每行格式为 `kind<TAB>path<TAB>size<TAB>sha256`。`transform_source` 额外包含 `source`；`after_analyze` 额外包含 `analysis_error_count`、`source_count`；`after_build` 还包含 `ir`、`object`、`executable`、`sdk_artifact`、`extern_libs`，并在每次 hook 调用时附加当前 `stage`、`plugin` 与该插件的 `args`。
 
 ### `[deps]`
 声明项目依赖包及其解析方式。EzLang 支持以下三种依赖类型：

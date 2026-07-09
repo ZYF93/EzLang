@@ -3,6 +3,7 @@
 from "./ast.ez" import { astConstDecl, astDeclareDecl, astExternDecl, astImportDecl, astStructDecl, astTypeDecl };
 from "./parser.ez" import { ParseResult };
 from "std/collections" import { dictHas };
+from "std/fmt" import { format };
 from "std/str" import { strEqual };
 
 export const symbolMissing: I32 = 0;
@@ -48,6 +49,7 @@ export struct Symbol {
     returnConstructFieldTypes: Dict<Str, Str>;
     returnMemberName: Str;
     returnIdentifierName: Str;
+    returnCallArgValuesText: Str;
     returnLeftIdentifierName: Str;
     returnStringText: Str;
     returnLogicalOperatorText: Str;
@@ -57,6 +59,7 @@ export struct Symbol {
 
 export struct SymbolTable {
     count: I32;
+    namesText: Str;
     items: Dict<Str, Symbol>;
 };
 
@@ -66,19 +69,19 @@ export const emptySymbolStringMap = (): Dict<Str, Str> => {
 };
 
 export const emptySymbol = (): Symbol => {
-    return Symbol(name = "", kind = symbolMissing, fieldCount = 0, paramCount = 0, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptySymbolStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptySymbolStringMap(), returnMemberName = "", returnIdentifierName = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
+    return Symbol(name = "", kind = symbolMissing, fieldCount = 0, paramCount = 0, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptySymbolStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptySymbolStringMap(), returnMemberName = "", returnIdentifierName = "", returnCallArgValuesText = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
 };
 
 export const makeSymbol = (name: Str, kind: I32, fieldCount: I32, paramCount: I32): Symbol => {
-    return Symbol(name = name, kind = kind, fieldCount = fieldCount, paramCount = paramCount, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptySymbolStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptySymbolStringMap(), returnMemberName = "", returnIdentifierName = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
+    return Symbol(name = name, kind = kind, fieldCount = fieldCount, paramCount = paramCount, fieldNamesText = "|", fieldNames = {}, fieldTypes = emptySymbolStringMap(), paramNamesText = "|", paramNames = {}, paramTypes = {}, returnTypeName = "", localCount = 0, localNamesText = "|", localNames = {}, localTypes = {}, typeCount = 0, typeNamesText = "|", typeNames = {}, duplicateMemberCount = 0, returnIntegerText = "", returnLeftIntegerText = "", returnOperatorText = "", returnRightIntegerText = "", returnSecondOperatorText = "", returnThirdIntegerText = "", returnGroupSide = "", returnThenIntegerText = "", returnElseIntegerText = "", returnCallName = "", returnConstructName = "", returnConstructFieldNamesText = "|", returnConstructFieldTypes = emptySymbolStringMap(), returnMemberName = "", returnIdentifierName = "", returnCallArgValuesText = "", returnLeftIdentifierName = "", returnStringText = "", returnLogicalOperatorText = "", returnRightOperatorText = "", returnRightSecondIntegerText = "");
 };
 
 export const makeSymbolMembers = (name: Str, kind: I32, result: ParseResult): Symbol => {
-    return Symbol(name = name, kind = kind, fieldCount = result.fieldCount, paramCount = result.paramCount, fieldNamesText = result.fieldNamesText, fieldNames = result.fieldNames, fieldTypes = result.fieldTypes, paramNamesText = result.paramNamesText, paramNames = result.paramNames, paramTypes = result.paramTypes, returnTypeName = result.returnTypeName, localCount = result.localCount, localNamesText = result.localNamesText, localNames = result.localNames, localTypes = result.localTypes, typeCount = result.typeCount, typeNamesText = result.typeNamesText, typeNames = result.typeNames, duplicateMemberCount = result.duplicateMemberCount, returnIntegerText = result.returnIntegerText, returnLeftIntegerText = result.returnLeftIntegerText, returnOperatorText = result.returnOperatorText, returnRightIntegerText = result.returnRightIntegerText, returnSecondOperatorText = result.returnSecondOperatorText, returnThirdIntegerText = result.returnThirdIntegerText, returnGroupSide = result.returnGroupSide, returnThenIntegerText = result.returnThenIntegerText, returnElseIntegerText = result.returnElseIntegerText, returnCallName = result.returnCallName, returnConstructName = result.returnConstructName, returnConstructFieldNamesText = result.returnConstructFieldNamesText, returnConstructFieldTypes = result.returnConstructFieldTypes, returnMemberName = result.returnMemberName, returnIdentifierName = result.returnIdentifierName, returnLeftIdentifierName = result.returnLeftIdentifierName, returnStringText = result.returnStringText, returnLogicalOperatorText = result.returnLogicalOperatorText, returnRightOperatorText = result.returnRightOperatorText, returnRightSecondIntegerText = result.returnRightSecondIntegerText);
+    return Symbol(name = name, kind = kind, fieldCount = result.fieldCount, paramCount = result.paramCount, fieldNamesText = result.fieldNamesText, fieldNames = result.fieldNames, fieldTypes = result.fieldTypes, paramNamesText = result.paramNamesText, paramNames = result.paramNames, paramTypes = result.paramTypes, returnTypeName = result.returnTypeName, localCount = result.localCount, localNamesText = result.localNamesText, localNames = result.localNames, localTypes = result.localTypes, typeCount = result.typeCount, typeNamesText = result.typeNamesText, typeNames = result.typeNames, duplicateMemberCount = result.duplicateMemberCount, returnIntegerText = result.returnIntegerText, returnLeftIntegerText = result.returnLeftIntegerText, returnOperatorText = result.returnOperatorText, returnRightIntegerText = result.returnRightIntegerText, returnSecondOperatorText = result.returnSecondOperatorText, returnThirdIntegerText = result.returnThirdIntegerText, returnGroupSide = result.returnGroupSide, returnThenIntegerText = result.returnThenIntegerText, returnElseIntegerText = result.returnElseIntegerText, returnCallName = result.returnCallName, returnConstructName = result.returnConstructName, returnConstructFieldNamesText = result.returnConstructFieldNamesText, returnConstructFieldTypes = result.returnConstructFieldTypes, returnMemberName = result.returnMemberName, returnIdentifierName = result.returnIdentifierName, returnCallArgValuesText = result.returnCallArgValuesText, returnLeftIdentifierName = result.returnLeftIdentifierName, returnStringText = result.returnStringText, returnLogicalOperatorText = result.returnLogicalOperatorText, returnRightOperatorText = result.returnRightOperatorText, returnRightSecondIntegerText = result.returnRightSecondIntegerText);
 };
 
 export const emptySymbolTable = (): SymbolTable => {
-    return SymbolTable(count = 0, items = {});
+    return SymbolTable(count = 0, namesText = "|", items = {});
 };
 
 export const symbolFromParse = (result: ParseResult): Symbol => {
@@ -109,6 +112,9 @@ export const addSymbol = (table: #SymbolTable, symbol: Symbol): Bool => {
     const existed = dictHas<Str, Symbol>(this = #table.items, key = symbol.name);
     table.items[symbol.name] = symbol;
     table.count = existed ? table.count : table.count + 1;
+    (!existed) ? {
+        table.namesText = format(template = "{}{}|", args = [table.namesText, symbol.name]);
+    };
     return true;
 };
 

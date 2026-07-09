@@ -1,42 +1,91 @@
 // EzLang 自举编译管线：源码/文件到 LLVM IR 文件
 
-from "./analyzer.ez" import { AnalyzeResult, analyzeTopLevel };
+from "./analyzer.ez" import { analyzeTopLevel };
 from "./emitter.ez" import { EmitResult, emitProgramToFile, makeEmitResult };
-from "std/fmt" import { format };
-from "std/fs" import { readFile, writeFile };
-from "std/str" import { strFromBytes, strToBytes };
+from "std/crypto" import { cryptoSha256Hex };
+from "std/fmt" import { format, toString };
+from "std/fs" import { appendFile, readFile, writeFile };
+from "std/str" import { strByteLen, strFromBytes, strToBytes };
 
 export struct BuildEmitter {
     artifactDir: Str;
 };
 
+export struct BuildArtifact {
+    kind: Str;
+    name: Str;
+    path: Str;
+    ok: Bool;
+};
+
+export struct BuildHookContext {
+    stage: Str;
+    emitter: BuildEmitter;
+};
+
 export struct CompileHooks {
     emitter: BuildEmitter;
+    beforeBuild: BuildHookContext;
+    transformSource: BuildHookContext;
+    afterAnalyze: BuildHookContext;
+    afterBuild: BuildHookContext;
 };
 
 export const makeBuildEmitter = (artifactDir: Str): BuildEmitter => {
     return BuildEmitter(artifactDir = artifactDir);
 };
 
-export const makeCompileHooks = (emitter: BuildEmitter): CompileHooks => {
-    return CompileHooks(emitter = emitter);
+export const makeBuildArtifact = (kind: Str, name: Str, path: Str, ok: Bool): BuildArtifact => {
+    return BuildArtifact(kind = kind, name = name, path = path, ok = ok);
 };
 
-export const defaultTransformerHook = (analysis: AnalyzeResult): AnalyzeResult => {
-    return analysis;
+export const makeBuildHookContext = (stage: Str, emitter: BuildEmitter): BuildHookContext => {
+    return BuildHookContext(stage = stage, emitter = emitter);
+};
+
+export const makeCompileHooks = (emitter: BuildEmitter): CompileHooks => {
+    return CompileHooks(
+        emitter = emitter,
+        beforeBuild = makeBuildHookContext(stage = "before_build", emitter = emitter),
+        transformSource = makeBuildHookContext(stage = "transform_source", emitter = emitter),
+        afterAnalyze = makeBuildHookContext(stage = "after_analyze", emitter = emitter),
+        afterBuild = makeBuildHookContext(stage = "after_build", emitter = emitter),
+    );
+};
+
+export const defaultTransformerHook = (context: BuildHookContext, sourceText: Str): Str => {
+    return sourceText;
+};
+
+export const emitArtifact = (emitter: BuildEmitter, kind: Str, name: Str, content: Str): BuildArtifact => {
+    const artifactPath = format(template = "{}/{}", args = [emitter.artifactDir, name]);
+    const written = writeFile(path = artifactPath, content = strToBytes(s = content));
+    (!written) ? { return makeBuildArtifact(kind = kind, name = name, path = artifactPath, ok = false); };
+    const manifestPath = format(template = "{}/manifest.tsv", args = [emitter.artifactDir]);
+    const contentBytes = strToBytes(s = content);
+    const manifestLine = format(template = "{}\t{}\t{}\t{}\n", args = [kind, artifactPath, toString<I64>(value = strByteLen(s = content)), cryptoSha256Hex(data = contentBytes)]);
+    const recorded = appendFile(path = manifestPath, content = strToBytes(s = manifestLine));
+    return makeBuildArtifact(kind = kind, name = name, path = artifactPath, ok = recorded);
+};
+
+export const emitHookArtifact = (context: BuildHookContext, kind: Str, name: Str, content: Str): BuildArtifact => {
+    return emitArtifact(emitter = context.emitter, kind = kind, name = name, content = content);
 };
 
 export const emitTextArtifact = (emitter: BuildEmitter, name: Str, content: Str): EmitResult => {
-    const artifactPath = format(template = "{}/{}", args = [emitter.artifactDir, name]);
-    const written = writeFile(path = artifactPath, content = strToBytes(s = content));
-    (!written) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
-    return makeEmitResult(ok = true, ir = "", errorCount = 0);
+    const artifact = emitArtifact(emitter = emitter, kind = "text", name = name, content = content);
+    (!artifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    return makeEmitResult(ok = true, ir = artifact.path, errorCount = 0);
+};
+
+export const emitHookTextArtifact = (context: BuildHookContext, name: Str, content: Str): EmitResult => {
+    return emitTextArtifact(emitter = context.emitter, name = name, content = content);
 };
 
 export const pipelineCompileSourceToIrFileWithHooks = (sourceText: Str, outPath: Str, hooks: CompileHooks): EmitResult => {
-    const analysis = analyzeTopLevel(source = sourceText);
-    const transformed = defaultTransformerHook(analysis = analysis);
-    return emitProgramToFile(analysis = transformed, outPath = outPath);
+    const transformedSource = defaultTransformerHook(context = hooks.transformSource, sourceText = sourceText);
+    const analysis = analyzeTopLevel(source = transformedSource);
+    return emitProgramToFile(analysis = analysis, outPath = outPath);
 };
 
 export const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => {
