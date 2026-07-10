@@ -4,7 +4,7 @@ from "./analyzer.ez" import { analyzeTopLevel };
 from "./emitter.ez" import { EmitResult, emitProgramToFile, makeEmitResult };
 from "std/crypto" import { cryptoSha256Hex };
 from "std/fmt" import { format, toString };
-from "std/fs" import { appendFile, readFile, writeFile };
+from "std/fs" import { appendFile, mkdir, readFile, writeFile };
 from "std/str" import { strByteLen, strFromBytes, strToBytes };
 
 export struct BuildEmitter {
@@ -29,6 +29,8 @@ export struct CompileHooks {
     transformSource: BuildHookContext;
     afterAnalyze: BuildHookContext;
     afterBuild: BuildHookContext;
+    hasSourceTransform: Bool;
+    transformedSourceText: Str;
 };
 
 export const makeBuildEmitter = (artifactDir: Str): BuildEmitter => {
@@ -50,11 +52,30 @@ export const makeCompileHooks = (emitter: BuildEmitter): CompileHooks => {
         transformSource = makeBuildHookContext(stage = "transform_source", emitter = emitter),
         afterAnalyze = makeBuildHookContext(stage = "after_analyze", emitter = emitter),
         afterBuild = makeBuildHookContext(stage = "after_build", emitter = emitter),
+        hasSourceTransform = false,
+        transformedSourceText = "",
+    );
+};
+
+export const makeCompileHooksWithSourceTransform = (emitter: BuildEmitter, transformedSourceText: Str): CompileHooks => {
+    return CompileHooks(
+        emitter = emitter,
+        beforeBuild = makeBuildHookContext(stage = "before_build", emitter = emitter),
+        transformSource = makeBuildHookContext(stage = "transform_source", emitter = emitter),
+        afterAnalyze = makeBuildHookContext(stage = "after_analyze", emitter = emitter),
+        afterBuild = makeBuildHookContext(stage = "after_build", emitter = emitter),
+        hasSourceTransform = true,
+        transformedSourceText = transformedSourceText,
     );
 };
 
 export const defaultTransformerHook = (context: BuildHookContext, sourceText: Str): Str => {
     return sourceText;
+};
+
+export const transformSourceWithHook = (hooks: CompileHooks, sourceText: Str): Str => {
+    hooks.hasSourceTransform ? { return hooks.transformedSourceText; };
+    return defaultTransformerHook(context = hooks.transformSource, sourceText = sourceText);
 };
 
 export const emitArtifact = (emitter: BuildEmitter, kind: Str, name: Str, content: Str): BuildArtifact => {
@@ -63,7 +84,7 @@ export const emitArtifact = (emitter: BuildEmitter, kind: Str, name: Str, conten
     (!written) ? { return makeBuildArtifact(kind = kind, name = name, path = artifactPath, ok = false); };
     const manifestPath = format(template = "{}/manifest.tsv", args = [emitter.artifactDir]);
     const contentBytes = strToBytes(s = content);
-    const manifestLine = format(template = "{}\t{}\t{}\t{}\n", args = [kind, artifactPath, toString<I64>(value = strByteLen(s = content)), cryptoSha256Hex(data = contentBytes)]);
+    const manifestLine = format(template = "{}\t{}\t{}\t{}\n", args = [kind, name, toString<I64>(value = strByteLen(s = content)), cryptoSha256Hex(data = contentBytes)]);
     const recorded = appendFile(path = manifestPath, content = strToBytes(s = manifestLine));
     return makeBuildArtifact(kind = kind, name = name, path = artifactPath, ok = recorded);
 };
@@ -83,9 +104,22 @@ export const emitHookTextArtifact = (context: BuildHookContext, name: Str, conte
 };
 
 export const pipelineCompileSourceToIrFileWithHooks = (sourceText: Str, outPath: Str, hooks: CompileHooks): EmitResult => {
-    const transformedSource = defaultTransformerHook(context = hooks.transformSource, sourceText = sourceText);
+    mkdir(path = hooks.emitter.artifactDir);
+    const beforeBuild = emitHookArtifact(context = hooks.beforeBuild, kind = "before_build", name = "before_build.txt", content = format(template = "source-bytes={}", args = [toString<I64>(value = strByteLen(s = sourceText))]));
+    (!beforeBuild.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const transformedSource = transformSourceWithHook(hooks = hooks, sourceText = sourceText);
+    const transformArtifact = emitHookArtifact(context = hooks.transformSource, kind = "transform_source", name = "transform_source.ez", content = transformedSource);
+    (!transformArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
     const analysis = analyzeTopLevel(source = transformedSource);
-    return emitProgramToFile(analysis = analysis, outPath = outPath);
+    const analyzeArtifact = emitHookArtifact(context = hooks.afterAnalyze, kind = "after_analyze", name = "after_analyze.txt", content = format(template = "errors={}", args = [toString<I32>(value = analysis.errorCount)]));
+    (!analyzeArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const emitted = emitProgramToFile(analysis = analysis, outPath = outPath);
+    (!emitted.ok) ? { return emitted; };
+    const builtIr = strFromBytes(data = readFile(path = outPath));
+    (!builtIr.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const buildArtifact = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "after_build.ll", content = builtIr.value);
+    (!buildArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    return emitted;
 };
 
 export const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => {

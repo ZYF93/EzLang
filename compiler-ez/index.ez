@@ -106,6 +106,8 @@ export const checkBackendSources = (): I32 => {
     (!hasSymbol(result = pipelineAnalysis, name = "makeBuildArtifact")) ? { return 201; };
     (!hasSymbol(result = pipelineAnalysis, name = "makeBuildHookContext")) ? { return 205; };
     (!hasSymbol(result = pipelineAnalysis, name = "defaultTransformerHook")) ? { return 196; };
+    (!hasSymbol(result = pipelineAnalysis, name = "makeCompileHooksWithSourceTransform")) ? { return 210; };
+    (!hasSymbol(result = pipelineAnalysis, name = "transformSourceWithHook")) ? { return 211; };
     (!hasSymbol(result = pipelineAnalysis, name = "emitArtifact")) ? { return 202; };
     (!hasSymbol(result = pipelineAnalysis, name = "emitHookArtifact")) ? { return 206; };
     (!hasSymbol(result = pipelineAnalysis, name = "emitTextArtifact")) ? { return 197; };
@@ -114,6 +116,8 @@ export const checkBackendSources = (): I32 => {
     (!hasSymbol(result = pipelineAnalysis, name = "pipelineCompileFileToIrFileWithHooks")) ? { return 199; };
     (!strContains(s = pipelineSourceFile.value, needle = "defaultTransformerHook = (context: BuildHookContext, sourceText: Str): Str")) ? { return 208; };
     (!strContains(s = pipelineSourceFile.value, needle = "analyzeTopLevel(source = transformedSource)")) ? { return 209; };
+    (!strContains(s = pipelineSourceFile.value, needle = "makeCompileHooksWithSourceTransform = (emitter: BuildEmitter, transformedSourceText: Str): CompileHooks")) ? { return 212; };
+    (!strContains(s = pipelineSourceFile.value, needle = "transformSourceWithHook(hooks = hooks, sourceText = sourceText)")) ? { return 213; };
     (!hasSymbol(result = driverAnalysis, name = "compileSourceToIrFile")) ? { return 192; };
     (!hasSymbol(result = driverAnalysis, name = "compileFileToIrFile")) ? { return 193; };
     return 0;

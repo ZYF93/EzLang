@@ -147,7 +147,9 @@ def test_bootstrap_pipeline_exposes_transformer_and_build_emitter_symbols():
         "CompileHooks",
         "makeBuildArtifact",
         "makeBuildHookContext",
+        "makeCompileHooksWithSourceTransform",
         "defaultTransformerHook",
+        "transformSourceWithHook",
         "emitArtifact",
         "emitHookArtifact",
         "emitTextArtifact",
@@ -179,10 +181,24 @@ def test_bootstrap_pipeline_models_emitter_as_hook_context_capability():
 def test_bootstrap_pipeline_models_transformer_as_source_to_source_hook():
     pipeline_text = (ROOT / "compiler-ez" / "frontend" / "pipeline.ez").read_text(encoding="utf-8")
 
+    assert "hasSourceTransform: Bool;" in pipeline_text
+    assert "transformedSourceText: Str;" in pipeline_text
+    assert "makeCompileHooksWithSourceTransform = (emitter: BuildEmitter, transformedSourceText: Str): CompileHooks" in pipeline_text
     assert "defaultTransformerHook = (context: BuildHookContext, sourceText: Str): Str" in pipeline_text
-    assert "const transformedSource = defaultTransformerHook(context = hooks.transformSource, sourceText = sourceText);" in pipeline_text
+    assert "transformSourceWithHook = (hooks: CompileHooks, sourceText: Str): Str" in pipeline_text
+    assert "hooks.hasSourceTransform ? { return hooks.transformedSourceText; };" in pipeline_text
+    assert "const transformedSource = transformSourceWithHook(hooks = hooks, sourceText = sourceText);" in pipeline_text
     assert "const analysis = analyzeTopLevel(source = transformedSource);" in pipeline_text
     assert "emitProgramToFile(analysis = analysis, outPath = outPath)" in pipeline_text
+
+
+def test_bootstrap_index_smoke_checks_source_transformer_hook_symbols():
+    index_text = (ROOT / "compiler-ez" / "index.ez").read_text(encoding="utf-8")
+
+    assert "hasSymbol(result = pipelineAnalysis, name = \"makeCompileHooksWithSourceTransform\")" in index_text
+    assert "hasSymbol(result = pipelineAnalysis, name = \"transformSourceWithHook\")" in index_text
+    assert "makeCompileHooksWithSourceTransform = (emitter: BuildEmitter, transformedSourceText: Str): CompileHooks" in index_text
+    assert "transformSourceWithHook(hooks = hooks, sourceText = sourceText)" in index_text
 
 
 def test_bootstrap_ez_pipeline_compile_source_with_default_transformer(tmp_path):
@@ -273,8 +289,8 @@ def test_bootstrap_ez_pipeline_hook_emitter_records_artifact_manifest(tmp_path):
         assert ez.main(["run", str(program)]) == 0
         assert note_file.read_text(encoding="utf-8") == "manifest:ok"
         manifest = manifest_file.read_text(encoding="utf-8")
-        assert "text\t" in manifest
-        assert "note.txt" in manifest
+        assert "text\tnote.txt\t" in manifest
+        assert artifact_dir.as_posix() not in manifest
         assert "\t11\t" in manifest
         assert hashlib.sha256(b"manifest:ok").hexdigest() in manifest
         assert "pending" not in manifest
@@ -282,6 +298,93 @@ def test_bootstrap_ez_pipeline_hook_emitter_records_artifact_manifest(tmp_path):
         program.unlink(missing_ok=True)
         note_file.unlink(missing_ok=True)
         manifest_file.unlink(missing_ok=True)
+        if artifact_dir.exists():
+            artifact_dir.rmdir()
+
+
+def test_bootstrap_ez_pipeline_with_hooks_emits_lifecycle_artifacts(tmp_path):
+    program = ROOT / ".tmp-pipeline-lifecycle-artifacts.ez"
+    artifact_dir = tmp_path / "pipeline-lifecycle-artifacts"
+    output = ROOT / "pipeline-lifecycle.ll"
+    manifest_file = artifact_dir / "manifest.tsv"
+    source = (
+        "from \"compiler-ez/frontend/pipeline.ez\" import { makeBuildEmitter, makeCompileHooks, pipelineCompileSourceToIrFileWithHooks };\n"
+        "from \"std/fs\" import { readFile };\n"
+        "from \"std/str\" import { strContains, strFromBytes };\n"
+        "const main = (): I32 => {\n"
+        f"    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = \"{artifact_dir.as_posix()}\"));\n"
+        "    const compiled = pipelineCompileSourceToIrFileWithHooks(sourceText = \"const main = (): I32 => { return 42; };\", outPath = \"pipeline-lifecycle.ll\", hooks = hooks);\n"
+        "    (!compiled.ok) ? { return 1; };\n"
+        f"    const manifest = strFromBytes(data = readFile(path = \"{manifest_file.as_posix()}\"));\n"
+        "    (!manifest.ok) ? { return 2; };\n"
+        "    const hasBefore = strContains(s = manifest.value, needle = \"before_build\") && strContains(s = manifest.value, needle = \"before_build.txt\");\n"
+        "    const hasTransform = strContains(s = manifest.value, needle = \"transform_source\") && strContains(s = manifest.value, needle = \"transform_source.ez\");\n"
+        "    const hasAnalyze = strContains(s = manifest.value, needle = \"after_analyze\") && strContains(s = manifest.value, needle = \"after_analyze.txt\");\n"
+        "    const hasBuild = strContains(s = manifest.value, needle = \"after_build\") && strContains(s = manifest.value, needle = \"after_build.ll\");\n"
+        "    return hasBefore && hasTransform && hasAnalyze && hasBuild ? 0 : 3;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        assert output.read_text(encoding="utf-8").count("ret i32 42") == 1
+        manifest = manifest_file.read_text(encoding="utf-8")
+        assert "before_build\t" in manifest
+        assert "transform_source\t" in manifest
+        assert "after_analyze\t" in manifest
+        assert "after_build\t" in manifest
+        assert (artifact_dir / "before_build.txt").read_text(encoding="utf-8") == "source-bytes=39"
+        assert (artifact_dir / "transform_source.ez").read_text(encoding="utf-8") == "const main = (): I32 => { return 42; };"
+        assert (artifact_dir / "after_analyze.txt").read_text(encoding="utf-8") == "errors=0"
+        assert "ret i32 42" in (artifact_dir / "after_build.ll").read_text(encoding="utf-8")
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+        for path in [
+            artifact_dir / "before_build.txt",
+            artifact_dir / "transform_source.ez",
+            artifact_dir / "after_analyze.txt",
+            artifact_dir / "after_build.ll",
+            manifest_file,
+        ]:
+            path.unlink(missing_ok=True)
+        if artifact_dir.exists():
+            artifact_dir.rmdir()
+
+
+def test_bootstrap_ez_pipeline_with_hooks_applies_source_transformer(tmp_path):
+    program = ROOT / ".tmp-pipeline-source-transformer.ez"
+    artifact_dir = tmp_path / "pipeline-transformer-artifacts"
+    output = ROOT / "pipeline-transformer.ll"
+    transform_file = artifact_dir / "transform_source.ez"
+    source = (
+        "from \"compiler-ez/frontend/pipeline.ez\" import { makeBuildEmitter, makeCompileHooksWithSourceTransform, pipelineCompileSourceToIrFileWithHooks };\n"
+        "const main = (): I32 => {\n"
+        f"    const hooks = makeCompileHooksWithSourceTransform(emitter = makeBuildEmitter(artifactDir = \"{artifact_dir.as_posix()}\"), transformedSourceText = \"const main = (): I32 => {{ return 7; }};\");\n"
+        "    const compiled = pipelineCompileSourceToIrFileWithHooks(sourceText = \"const main = (): I32 => { return 42; };\", outPath = \"pipeline-transformer.ll\", hooks = hooks);\n"
+        "    return compiled.ok ? 0 : 1;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        ir_text = output.read_text(encoding="utf-8")
+        assert "ret i32 7" in ir_text
+        assert "ret i32 42" not in ir_text
+        assert transform_file.read_text(encoding="utf-8") == "const main = (): I32 => { return 7; };"
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+        for path in [
+            artifact_dir / "before_build.txt",
+            transform_file,
+            artifact_dir / "after_analyze.txt",
+            artifact_dir / "after_build.ll",
+            artifact_dir / "manifest.tsv",
+        ]:
+            path.unlink(missing_ok=True)
         if artifact_dir.exists():
             artifact_dir.rmdir()
 
@@ -547,6 +650,38 @@ def test_bootstrap_ez_emitter_emits_main_call_single_param_logical_return(tmp_pa
         assert "call i32 @isDigit(i32 55)" in ir_text
         assert "ret i32 %tmp" in ir_text
         ez._link_and_run_bootstrap_ir(output, tmp_path / "main-call-param-logical-return", 1, tmp_path)
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
+def test_bootstrap_ez_emitter_emits_main_call_single_param_logical_return_local_arg(tmp_path):
+    program = ROOT / ".tmp-main-call-param-logical-return-local-arg-emitter.ez"
+    output = ROOT / "main-call-param-logical-return-local-arg.ll"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel };\n"
+        "from \"compiler-ez/frontend/emitter.ez\" import { emitProgramFromAnalysis };\n"
+        "from \"std/fs\" import { writeFile };\n"
+        "from \"std/str\" import { strToBytes };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"const isDigit = (code: I32): Bool => { return code >= 48 && code <= 57; }; const main = (): Bool => { const code = 55; return isDigit(code = code); };\");\n"
+        "    const emitted = emitProgramFromAnalysis(analysis = analysis);\n"
+        "    (!emitted.ok) ? { return 1; };\n"
+        "    const written = writeFile(path = \"main-call-param-logical-return-local-arg.ll\", content = strToBytes(s = emitted.ir));\n"
+        "    return written ? 0 : 2;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        ir_text = output.read_text(encoding="utf-8")
+        assert "define i32 @isDigit(i32 %code)" in ir_text
+        assert "icmp sge i32 %code, 48" in ir_text
+        assert "icmp sle i32 %code, 57" in ir_text
+        assert "call i32 @isDigit(i32 55)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output, tmp_path / "main-call-param-logical-return-local-arg", 1, tmp_path)
     finally:
         program.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
@@ -965,6 +1100,68 @@ def test_bootstrap_ez_emitter_emits_two_param_direct_call_return(tmp_path):
         output.unlink(missing_ok=True)
 
 
+def test_bootstrap_ez_emitter_emits_two_param_direct_call_return_local_args(tmp_path):
+    program = ROOT / ".tmp-two-param-direct-call-local-args-emitter.ez"
+    output = ROOT / "two-param-direct-call-local-args.ll"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel };\n"
+        "from \"compiler-ez/frontend/emitter.ez\" import { emitProgramFromAnalysis };\n"
+        "from \"std/fs\" import { writeFile };\n"
+        "from \"std/str\" import { strToBytes };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const result = 2; const name = \\\"main\\\"; return requireSymbol(result = result, name = name); };\");\n"
+        "    const emitted = emitProgramFromAnalysis(analysis = analysis);\n"
+        "    (!emitted.ok) ? { return 1; };\n"
+        "    const written = writeFile(path = \"two-param-direct-call-local-args.ll\", content = strToBytes(s = emitted.ir));\n"
+        "    return written ? 0 : 2;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        ir_text = output.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [5 x i8] c\"main\\00\"" in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
+def test_bootstrap_ez_emitter_emits_two_param_direct_call_return_local_expression_args(tmp_path):
+    program = ROOT / ".tmp-two-param-direct-call-local-expression-args-emitter.ez"
+    output = ROOT / "two-param-direct-call-local-expression-args.ll"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel };\n"
+        "from \"compiler-ez/frontend/emitter.ez\" import { emitProgramFromAnalysis };\n"
+        "from \"std/fs\" import { writeFile };\n"
+        "from \"std/str\" import { strToBytes };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const base = 1; const result = base + 1; const name = \\\"main\\\"; return requireSymbol(result = result, name = name); };\");\n"
+        "    const emitted = emitProgramFromAnalysis(analysis = analysis);\n"
+        "    (!emitted.ok) ? { return 1; };\n"
+        "    const written = writeFile(path = \"two-param-direct-call-local-expression-args.ll\", content = strToBytes(s = emitted.ir));\n"
+        "    return written ? 0 : 2;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        ir_text = output.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [5 x i8] c\"main\\00\"" in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
 def test_bootstrap_ez_emitter_emits_two_str_param_forwarded_direct_call_return(tmp_path):
     program = ROOT / ".tmp-two-str-param-forwarded-direct-call-emitter.ez"
     output = ROOT / "two-str-param-forwarded-direct-call.ll"
@@ -988,6 +1185,36 @@ def test_bootstrap_ez_emitter_emits_two_str_param_forwarded_direct_call_return(t
         ir_text = output.read_text(encoding="utf-8")
         assert "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "define i32 @compileSource(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
+def test_bootstrap_ez_emitter_emits_two_str_param_forwarded_emit_result_call_return(tmp_path):
+    program = ROOT / ".tmp-two-str-param-forwarded-emit-result-call-emitter.ez"
+    output = ROOT / "two-str-param-forwarded-emit-result-call.ll"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel };\n"
+        "from \"compiler-ez/frontend/emitter.ez\" import { emitProgramFromAnalysis };\n"
+        "from \"std/fs\" import { writeFile };\n"
+        "from \"std/str\" import { strToBytes };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return EmitResult(ok = true, ir = \\\"\\\", errorCount = 0); }; const compileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\");\n"
+        "    const emitted = emitProgramFromAnalysis(analysis = analysis);\n"
+        "    (!emitted.ok) ? { return 1; };\n"
+        "    const written = writeFile(path = \"two-str-param-forwarded-emit-result-call.ll\", content = strToBytes(s = emitted.ir));\n"
+        "    return written ? 0 : 2;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        ir_text = output.read_text(encoding="utf-8")
+        assert "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "define i32 @compileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "ret i32 %tmp" in ir_text
     finally:
@@ -1062,6 +1289,52 @@ def test_bootstrap_analyzer_preserves_two_param_direct_call_arg_values(tmp_path)
         "from \"std/str\" import { strEqual };\n"
         "const main = (): I32 => {\n"
         "    const analysis = analyzeTopLevel(source = \"const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = \\\"main\\\"); };\");\n"
+        "    (analysis.errorCount != 0) ? { return 1; };\n"
+        "    const symbol = requireSymbol(result = analysis, name = \"main\");\n"
+        "    (!strEqual(a = symbol.returnCallName, b = \"requireSymbol\")) ? { return 2; };\n"
+        "    (!strEqual(a = symbol.returnIdentifierName, b = \"|result|name|\")) ? { return 3; };\n"
+        "    (!strEqual(a = symbol.returnStringText, b = \"|I32|Str|\")) ? { return 4; };\n"
+        "    return strEqual(a = symbol.returnCallArgValuesText, b = \"|2|\\\"main\\\"|\") ? 0 : 5;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+    finally:
+        program.unlink(missing_ok=True)
+
+
+def test_bootstrap_analyzer_folds_two_param_direct_call_local_arg_values(tmp_path):
+    program = ROOT / ".tmp-two-param-direct-call-local-arg-values.ez"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel, requireSymbol };\n"
+        "from \"std/str\" import { strEqual };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const result = 2; const name = \\\"main\\\"; return requireSymbol(result = result, name = name); };\");\n"
+        "    (analysis.errorCount != 0) ? { return 1; };\n"
+        "    const symbol = requireSymbol(result = analysis, name = \"main\");\n"
+        "    (!strEqual(a = symbol.returnCallName, b = \"requireSymbol\")) ? { return 2; };\n"
+        "    (!strEqual(a = symbol.returnIdentifierName, b = \"|result|name|\")) ? { return 3; };\n"
+        "    (!strEqual(a = symbol.returnStringText, b = \"|I32|Str|\")) ? { return 4; };\n"
+        "    return strEqual(a = symbol.returnCallArgValuesText, b = \"|2|\\\"main\\\"|\") ? 0 : 5;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+    finally:
+        program.unlink(missing_ok=True)
+
+
+def test_bootstrap_analyzer_folds_two_param_direct_call_local_expression_arg_values(tmp_path):
+    program = ROOT / ".tmp-two-param-direct-call-local-expression-arg-values.ez"
+    source = (
+        "from \"compiler-ez/frontend/analyzer.ez\" import { analyzeTopLevel, requireSymbol };\n"
+        "from \"std/str\" import { strEqual };\n"
+        "const main = (): I32 => {\n"
+        "    const analysis = analyzeTopLevel(source = \"const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const base = 1; const result = base + 1; const name = \\\"main\\\"; return requireSymbol(result = result, name = name); };\");\n"
         "    (analysis.errorCount != 0) ? { return 1; };\n"
         "    const symbol = requireSymbol(result = analysis, name = \"main\");\n"
         "    (!strEqual(a = symbol.returnCallName, b = \"requireSymbol\")) ? { return 2; };\n"
@@ -1655,6 +1928,216 @@ def test_bootstrap_template_compilers_emit_two_param_direct_call_return(tmp_path
         ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-out", 2, tmp_path)
 
 
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_string_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "user"); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-string-arg.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-string-arg-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [5 x i8]" in ir_text
+        assert 'c"user\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-string-arg-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_empty_string_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = ""); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-empty-string-arg.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-empty-string-arg-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [1 x i8]" in ir_text
+        assert 'c"\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-empty-string-arg-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_newline_string_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "a\\nb"); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-newline-string-arg.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-newline-string-arg-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [4 x i8]" in ir_text
+        assert 'c"a\\0Ab\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-newline-string-arg-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_quote_string_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "a\\"b"); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-quote-string-arg.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-quote-string-arg-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [4 x i8]" in ir_text
+        assert 'c"a\\22b\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-quote-string-arg-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_backslash_string_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "a\\\\b"); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-backslash-string-arg.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-backslash-string-arg-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [4 x i8]" in ir_text
+        assert 'c"a\\5Cb\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-backslash-string-arg-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_local_args(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const result = 2; const name = "main"; return requireSymbol(result = result, name = name); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-local-args.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-local-args-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [5 x i8]" in ir_text
+        assert 'c"main\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-local-args-out", 2, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_two_param_direct_call_return_local_expression_args(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { const base = 1; const result = base + 1; const name = "main"; return requireSymbol(result = result, name = name); };\n'
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-param-direct-call-local-expression-args.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-param-direct-call-local-expression-args-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "@.str.arg.name = private unnamed_addr constant [5 x i8]" in ir_text
+        assert 'c"main\\00"' in ir_text
+        assert "define i32 @requireSymbol(i32 %result, i8* %name)" in ir_text
+        assert "define i32 @main()" in ir_text
+        assert "call i32 @requireSymbol(i32 2, i8* %nameArg)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-two-param-direct-call-local-expression-args-out", 2, tmp_path)
+
+
 def test_bootstrap_template_compilers_emit_two_str_param_forwarded_direct_call_return(tmp_path):
     template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
     template_ir = read_template_source(template_path)
@@ -1678,6 +2161,33 @@ def test_bootstrap_template_compilers_emit_two_str_param_forwarded_direct_call_r
         ir_text = output_ir.read_text(encoding="utf-8")
         assert "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "define i32 @compileSource(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "ret i32 %tmp" in ir_text
+
+
+def test_bootstrap_template_compilers_emit_two_str_param_forwarded_emit_result_call_return(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = "struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return EmitResult(ok = true, ir = \"\", errorCount = 0); }; const compileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n"
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}-two-str-param-forwarded-emit-result-call.ez"
+        output_ir = tmp_path / f"{compiler_name}-two-str-param-forwarded-emit-result-call-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
+        assert "define i32 @compileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" in ir_text
         assert "ret i32 %tmp" in ir_text
 
@@ -2182,11 +2692,77 @@ def test_bootstrap_template_compilers_emit_main_call_single_param_logical_return
         ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 1, tmp_path)
 
 
+def test_bootstrap_template_compilers_emit_main_call_single_param_logical_return_local_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = "const isDigit = (code: I32): Bool => { return code >= 48 && code <= 57; };\nconst main = (): Bool => { const code = 55; return isDigit(code = code); };\n"
+    needles = [
+        "define i32 @isDigit(i32 %code)",
+        "icmp sge i32 %code, 48",
+        "icmp sle i32 %code, 57",
+        "call i32 @isDigit(i32 55)",
+        "ret i32 %tmp",
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 1, tmp_path)
+
+
 def test_bootstrap_template_compilers_emit_main_call_single_param_identifier_return(tmp_path):
     template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
     template_ir = read_template_source(template_path)
     stage3_ir = decode_stage3_compiler_ir(template_ir)
     source_text = "const identity = (value: I32): I32 => { return value; };\nconst main = (): I32 => { return identity(value = 7); };\n"
+    needles = [
+        "define i32 @identity(i32 %value)",
+        "ret i32 %value",
+        "define i32 @main()",
+        "call i32 @identity(i32 7)",
+        "ret i32 %tmp",
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 7, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_main_call_single_param_identifier_return_local_arg(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = "const identity = (value: I32): I32 => { return value; };\nconst main = (): I32 => { const value = 7; return identity(value = value); };\n"
     needles = [
         "define i32 @identity(i32 %value)",
         "ret i32 %value",
@@ -2385,6 +2961,44 @@ def test_bootstrap_template_compilers_emit_param_helper_forwarded_call_return_na
     template_ir = read_template_source(template_path)
     stage3_ir = decode_stage3_compiler_ir(template_ir)
     source_text = "const isDigit = (value: I32): Bool => { return value >= 48 && value <= 57; };\nconst classify = (value: I32): Bool => { return isDigit(value = value); };\n"
+    needles = [
+        "define i32 @isDigit(i32 %value)",
+        "define i32 @classify(i32 %value)",
+        "call i32 @isDigit(i32 %value)",
+        "ret i32 %tmp",
+    ]
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in ir_text
+
+
+def test_bootstrap_template_compilers_emit_param_helper_forwarded_call_return_from_multiline_source(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = (
+        "const classify = (value: I32): Bool => {\n"
+        "    return isDigit(value = value);\n"
+        "};\n"
+        "const isDigit = (value: I32): Bool => {\n"
+        "    return value >= 48 && value <= 57;\n"
+        "};\n"
+    )
     needles = [
         "define i32 @isDigit(i32 %value)",
         "define i32 @classify(i32 %value)",

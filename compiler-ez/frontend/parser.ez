@@ -4,7 +4,7 @@ from "./ast.ez" import { AstNode, astConstDecl, astDeclareDecl, astExternDecl, a
 from "./lexer.ez" import { LexerState, TokenResult, newLexer, readToken };
 from "./token.ez" import { Token, tokenEof, tokenIdentifier, tokenInteger, tokenKeyword, tokenString, tokenTypeIdentifier };
 from "std/collections" import { dictDelete, dictHas };
-from "std/fmt" import { format };
+from "std/fmt" import { format, parseInt, toString };
 from "std/str" import { strEqual, strSplit };
 
 export struct ParserState {
@@ -1095,6 +1095,18 @@ export const isReturnOperatorText = (text: Str): Bool => {
     return strEqual(a = text, b = "+") || strEqual(a = text, b = "-") || strEqual(a = text, b = "*") || strEqual(a = text, b = "/");
 };
 
+export const foldedIntegerExpressionText = (summary: ReturnExprSummary): Str => {
+    (strEqual(a = summary.operatorText, b = "") || !strEqual(a = summary.groupSide, b = "") || strEqual(a = summary.leftText, b = "") || strEqual(a = summary.rightText, b = "")) ? { return ""; };
+    const left = parseInt(s = summary.leftText);
+    const right = parseInt(s = summary.rightText);
+    (!left.ok || !right.ok) ? { return ""; };
+    (strEqual(a = summary.operatorText, b = "+")) ? { return toString<I32>(value = left.value + right.value); };
+    (strEqual(a = summary.operatorText, b = "-")) ? { return toString<I32>(value = left.value - right.value); };
+    (strEqual(a = summary.operatorText, b = "*")) ? { return toString<I32>(value = left.value * right.value); };
+    (strEqual(a = summary.operatorText, b = "/") && right.value != 0) ? { return toString<I32>(value = left.value / right.value); };
+    return "";
+};
+
 export const isReturnCompareOperatorText = (text: Str): Bool => {
     return strEqual(a = text, b = "==") || strEqual(a = text, b = "!=") || strEqual(a = text, b = "<") || strEqual(a = text, b = "<=") || strEqual(a = text, b = ">") || strEqual(a = text, b = ">=");
 };
@@ -2024,11 +2036,22 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                                 const valueToken = advanceParser(state = equalToken);
                                 let callValueEnd = callScan;
                                 let valueTypeName = literalTypeName(token = valueToken.current);
-                                (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localStrings, key = valueToken.current.text)) ? { valueTypeName = "Str"; };
+                                callArgValueText = valueToken.current.text;
+                                (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localStrings, key = valueToken.current.text)) ? {
+                                    valueTypeName = "Str";
+                                    callArgValueText = localStrings[valueToken.current.text];
+                                };
                                 (valueToken.current.kind == tokenInteger) ? { callArgValueText = valueToken.current.text; };
                                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localIntegers, key = valueToken.current.text)) ? {
                                     valueTypeName = "I32";
                                     callArgValueText = localIntegers[valueToken.current.text];
+                                };
+                                (valueToken.current.kind == tokenIdentifier && dictHas<Str, ReturnExprSummary>(this = #localExpressions, key = valueToken.current.text)) ? {
+                                    const foldedValueText = foldedIntegerExpressionText(summary = localExpressions[valueToken.current.text]);
+                                    (!strEqual(a = foldedValueText, b = "")) ? {
+                                        valueTypeName = "I32";
+                                        callArgValueText = foldedValueText;
+                                    };
                                 };
                                 (valueToken.current.kind == tokenIdentifier && nameSetContains(names = paramNames, name = valueToken.current.text)) ? {
                                     valueTypeName = dictHas<Str, Str>(this = #paramTypes, key = valueToken.current.text) ? paramTypes[valueToken.current.text] : "I32";
@@ -2055,7 +2078,7 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                                 (!strEqual(a = valueTypeName, b = "")) ? {
                                     callArgNamesText = format(template = "{}{}|", args = [callArgNamesText, callScan.current.text]);
                                     callArgTypesText = format(template = "{}{}|", args = [callArgTypesText, valueTypeName]);
-                                    callArgValuesText = format(template = "{}{}|", args = [callArgValuesText, valueToken.current.text]);
+                                    callArgValuesText = format(template = "{}{}|", args = [callArgValuesText, callArgValueText]);
                                 };
                                 callScan = callValueEnd;
                             };
