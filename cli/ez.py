@@ -164,6 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap_check = subparsers.add_parser("bootstrap-check", help="构建并运行 EzLang 自举编译器 smoke")
     _add_project_arg(bootstrap_check)
     bootstrap_check.add_argument("--work-dir", help="自举检查临时输出目录；默认使用系统临时目录")
+    bootstrap_check.add_argument("--quick", action="store_true", help="只运行 stage1 快速自举门禁")
     bootstrap_check.set_defaults(func=cmd_bootstrap_check)
 
     release = subparsers.add_parser("release", help="打包并发布当前项目")
@@ -709,8 +710,56 @@ def _bootstrap_two_param_direct_call_source() -> str:
     return 'const requireSymbol = (result: I32, name: Str): I32 => { return 2; }; const main = (): I32 => { return requireSymbol(result = 2, name = "main"); };\n'
 
 
+def _bootstrap_three_param_direct_call_source() -> str:
+    return 'struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const makeEmitResult = (ok: Bool, ir: Str, errorCount: I32): EmitResult => { return EmitResult(ok = ok, ir = ir, errorCount = errorCount); }; const main = (): EmitResult => { return makeEmitResult(ok = false, ir = "", errorCount = 1); };\n'
+
+
+def _bootstrap_three_param_success_direct_call_source() -> str:
+    return 'struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const makeEmitResult = (ok: Bool, ir: Str, errorCount: I32): EmitResult => { return EmitResult(ok = ok, ir = ir, errorCount = errorCount); }; const main = (): EmitResult => { return makeEmitResult(ok = true, ir = "ok", errorCount = 0); };\n'
+
+
+def _bootstrap_three_param_member_str_direct_call_source() -> str:
+    return 'struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; struct BuildArtifact { path: Str; ok: Bool; }; const makeEmitResult = (ok: Bool, ir: Str, errorCount: I32): EmitResult => { return EmitResult(ok = ok, ir = ir, errorCount = errorCount); }; const main = (): EmitResult => { const artifact = BuildArtifact(path = "ok", ok = true); return makeEmitResult(ok = true, ir = artifact.path, errorCount = 0); };\n'
+
+
+def _bootstrap_three_param_direct_call_needles() -> list[str]:
+    return ["@.str.arg.ir = private unnamed_addr constant [1 x i8]", 'c"\\00"', "define i32 @makeEmitResult(i32 %ok, i8* %ir, i32 %errorCount)", "call i32 @makeEmitResult(i32 0, i8* %irArg, i32 1)", "ret i32 %tmp"]
+
+
+def _bootstrap_three_param_success_direct_call_needles() -> list[str]:
+    return ["@.str.arg.ir = private unnamed_addr constant [3 x i8]", 'c"ok\\00"', "define i32 @makeEmitResult(i32 %ok, i8* %ir, i32 %errorCount)", "call i32 @makeEmitResult(i32 1, i8* %irArg, i32 0)", "ret i32 %tmp"]
+
+
+def _bootstrap_three_param_member_str_direct_call_needles() -> list[str]:
+    return _bootstrap_three_param_success_direct_call_needles()
+
+
 def _bootstrap_two_str_param_forwarded_direct_call_source() -> str:
-    return "const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): I32 => { return 0; }; const compileSource = (sourceText: Str, outPath: Str): I32 => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n"
+    return "const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): I32 => { return 7; }; const compileSource = (sourceText: Str, outPath: Str): I32 => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n"
+
+
+def _bootstrap_main_two_str_param_forwarded_direct_call_source() -> str:
+    return 'const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): I32 => { return 7; }; const compileSource = (sourceText: Str, outPath: Str): I32 => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); }; const main = (): I32 => { const sourceText = "source"; const outPath = "out"; return compileSource(sourceText = sourceText, outPath = outPath); };\n'
+
+
+def _bootstrap_main_two_str_param_forwarded_direct_call_needles() -> list[str]:
+    return ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSource(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "@.str.arg.sourceText = private unnamed_addr constant [7 x i8]", 'c"source\\00"', "@.str.arg.outPath = private unnamed_addr constant [4 x i8]", 'c"out\\00"', "call i32 @compileSource(i8* %sourceTextArg, i8* %outPathArg)", "ret i32 %tmp"]
+
+
+def _bootstrap_main_two_str_param_forwarded_emit_result_call_source() -> str:
+    return 'struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return EmitResult(ok = true, ir = "", errorCount = 0); }; const compileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); }; const main = (): EmitResult => { const sourceText = "source"; const outPath = "out"; return compileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n'
+
+
+def _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_source() -> str:
+    return 'struct EmitResult { ok: Bool; ir: Str; errorCount: I32; }; const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return EmitResult(ok = false, ir = "", errorCount = 1); }; const compileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => { return pipelineCompileSourceToIrFile(sourceText = sourceText, outPath = outPath); }; const main = (): EmitResult => { const sourceText = "source"; const outPath = "out"; return compileSourceToIrFile(sourceText = sourceText, outPath = outPath); };\n'
+
+
+def _bootstrap_main_two_str_param_forwarded_emit_result_call_needles() -> list[str]:
+    return ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSourceToIrFile(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "@.str.arg.sourceText = private unnamed_addr constant [7 x i8]", 'c"source\\00"', "@.str.arg.outPath = private unnamed_addr constant [4 x i8]", 'c"out\\00"', "call i32 @compileSourceToIrFile(i8* %sourceTextArg, i8* %outPathArg)", "ret i32 %tmp"]
+
+
+def _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_needles() -> list[str]:
+    return _bootstrap_main_two_str_param_forwarded_emit_result_call_needles() + ["ret i32 1"]
 
 
 def _bootstrap_nested_member_guard_return_source() -> str:
@@ -792,7 +841,12 @@ def cmd_bootstrap_check(args) -> int:
             ("call-member-compare", "const readKind = (value: I32): I32 => { return 2; }; const main = (): Bool => { return readKind(value = 1).kind != symbolMissing; };\n", ["define i32 @readKind(i32 %value)", "call i32 @readKind(i32 1)", "icmp ne i32 %call, 0", "zext i1 %cond to i32"]),
             ("two-param-call-member-compare", _bootstrap_two_param_call_member_compare_source(), ["define i32 @requireSymbol(i32 %result, i8* %name)", "define i32 @hasSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 %result, i8* %name)", "icmp ne i32 %call, 0", "zext i1 %cond to i32"]),
             ("two-param-direct-call", _bootstrap_two_param_direct_call_source(), ["@.str.arg.name = private unnamed_addr constant [5 x i8]", 'c"main\\00"', "define i32 @requireSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 2, i8* %nameArg)", "ret i32 %tmp"]),
-            ("two-str-param-forwarded-direct-call", _bootstrap_two_str_param_forwarded_direct_call_source(), ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSource(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "ret i32 %tmp"]),
+            ("three-param-direct-call", _bootstrap_three_param_direct_call_source(), _bootstrap_three_param_direct_call_needles()),
+            ("three-param-success-direct-call", _bootstrap_three_param_success_direct_call_source(), _bootstrap_three_param_success_direct_call_needles()),
+            ("three-param-member-str-direct-call", _bootstrap_three_param_member_str_direct_call_source(), _bootstrap_three_param_member_str_direct_call_needles()),
+            ("two-str-param-forwarded-direct-call", _bootstrap_main_two_str_param_forwarded_direct_call_source(), _bootstrap_main_two_str_param_forwarded_direct_call_needles()),
+            ("two-str-param-forwarded-emit-result-call", _bootstrap_main_two_str_param_forwarded_emit_result_call_source(), _bootstrap_main_two_str_param_forwarded_emit_result_call_needles()),
+            ("two-str-param-forwarded-emit-result-call-failure", _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_source(), _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_needles()),
             ("guard-call-return", "struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", ["icmp ne i32 2, 2", "select i1 %cond, i32 0, i32 2"]),
             ("negated-member-guard-return", "struct Result { ok: Bool; }; const emptySymbol = (): I32 => { return 0; }; const makeSymbolMembers = (): I32 => { return 2; }; const main = (): I32 => { const result = Result(ok = true); (!result.ok) ? { return emptySymbol(); }; return makeSymbolMembers(); };\n", ["icmp eq i32 1, 0", "select i1 %cond, i32 0, i32 2"]),
             ("nested-member-guard-return", _bootstrap_nested_member_guard_return_source(), ["icmp eq i32 3, 3", "select i1 %cond, i32 2, i32 0"]),
@@ -856,6 +910,8 @@ def cmd_bootstrap_check(args) -> int:
             ("local-many-ints", _bootstrap_many_local_ints_source(), ["ret i32 40"]),
             ("local-many-calls", _bootstrap_many_local_calls_source(), ["define i32 @finalCall()", "call i32 @finalCall()"]),
         ]
+        if args.quick:
+            samples = samples[:2]
         manifest_lines = ["# EzLang bootstrap stage1 IR manifest"]
         repeat_manifest_lines = ["# EzLang bootstrap stage1 IR manifest"]
         for name, source, needles in samples:
@@ -897,6 +953,8 @@ def cmd_bootstrap_check(args) -> int:
             ("diagnostics", project.parent / "fixtures" / "diagnostics.ez", ["ret i32 0"]),
             ("compiler-index", project.parent / "index.ez", fixture_needles),
         ]
+        if args.quick:
+            fixture_samples = [fixture_samples[2]]
         for name, input_file, needles in fixture_samples:
             output_file = work_dir / f"stage1-{name}.ll"
             repeat_output_file = work_dir / f"stage1-{name}.repeat.ll"
@@ -926,6 +984,25 @@ def cmd_bootstrap_check(args) -> int:
             manifest_lines.append(f"{name} {ir_hash} {output_file.name}")
             repeat_manifest_lines.append(f"{name} {repeat_hash} {output_file.name}")
             print(f"bootstrap fixture: {name} ok")
+        if args.quick:
+            manifest_file = work_dir / "stage1-manifest.txt"
+            repeat_manifest_file = work_dir / "stage1-repeat-manifest.txt"
+            stage1_artifact_manifest_source = stage1_dir / ".ez-artifacts" / "manifest.tsv"
+            stage1_artifact_manifest_file = work_dir / "stage1-artifacts-manifest.tsv"
+            manifest_text = "\n".join(manifest_lines) + "\n"
+            repeat_manifest_text = "\n".join(repeat_manifest_lines) + "\n"
+            if repeat_manifest_text != manifest_text:
+                raise CliError("stage1 manifest 不稳定")
+            if not stage1_artifact_manifest_source.exists():
+                raise CliError(f"stage1 构建产物 manifest 不存在: {stage1_artifact_manifest_source}")
+            manifest_file.write_text(manifest_text, encoding="utf-8")
+            repeat_manifest_file.write_text(repeat_manifest_text, encoding="utf-8")
+            shutil.copy2(stage1_artifact_manifest_source, stage1_artifact_manifest_file)
+            print(f"bootstrap manifest: {manifest_file}")
+            print(f"bootstrap stage1 artifacts manifest: {stage1_artifact_manifest_file}")
+            print("bootstrap quick check: stage0 -> stage1 ok")
+            print(f"stage1: {stage1}")
+            return 0
         stage2_ir = work_dir / "stage1-compiler-index.ll"
         stage2_obj = work_dir / "stage2-ezc.o"
         stage2 = work_dir / "stage2-ezc"
@@ -1413,9 +1490,54 @@ def cmd_bootstrap_check(args) -> int:
         if "@.str.arg.name = private unnamed_addr constant [5 x i8]" not in stage4_two_param_direct_call_text or 'c"main\\00"' not in stage4_two_param_direct_call_text or "define i32 @requireSymbol(i32 %result, i8* %name)" not in stage4_two_param_direct_call_text or "call i32 @requireSymbol(i32 2, i8* %nameArg)" not in stage4_two_param_direct_call_text or "ret i32 %tmp" not in stage4_two_param_direct_call_text:
             raise CliError("stage3 输出 two-param-direct-call 缺少双参数直接调用 IR")
         _link_and_run_bootstrap_ir(stage4_two_param_direct_call_ir, work_dir / "stage4-two-param-direct-call", 2, work_dir)
+        stage4_three_param_direct_call_source = work_dir / "stage4-three-param-direct-call.ez"
+        stage4_three_param_direct_call_ir = work_dir / "stage4-three-param-direct-call.ll"
+        stage4_three_param_direct_call_source.write_text(_bootstrap_three_param_direct_call_source(), encoding="utf-8")
+        stage4_three_param_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_three_param_direct_call_source), str(stage4_three_param_direct_call_ir)], text=True, capture_output=True)
+        if stage4_three_param_direct_call_compiled.stdout:
+            print(stage4_three_param_direct_call_compiled.stdout, end="")
+        if stage4_three_param_direct_call_compiled.stderr:
+            print(stage4_three_param_direct_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_three_param_direct_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 three-param-direct-call 失败: {stage4_three_param_direct_call_compiled.returncode}")
+        stage4_three_param_direct_call_text = stage4_three_param_direct_call_ir.read_text(encoding="utf-8")
+        for needle in _bootstrap_three_param_direct_call_needles():
+            if needle not in stage4_three_param_direct_call_text:
+                raise CliError(f"stage3 输出 three-param-direct-call 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_three_param_direct_call_ir, work_dir / "stage4-three-param-direct-call", 1, work_dir)
+        stage4_three_param_success_direct_call_source = work_dir / "stage4-three-param-success-direct-call.ez"
+        stage4_three_param_success_direct_call_ir = work_dir / "stage4-three-param-success-direct-call.ll"
+        stage4_three_param_success_direct_call_source.write_text(_bootstrap_three_param_success_direct_call_source(), encoding="utf-8")
+        stage4_three_param_success_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_three_param_success_direct_call_source), str(stage4_three_param_success_direct_call_ir)], text=True, capture_output=True)
+        if stage4_three_param_success_direct_call_compiled.stdout:
+            print(stage4_three_param_success_direct_call_compiled.stdout, end="")
+        if stage4_three_param_success_direct_call_compiled.stderr:
+            print(stage4_three_param_success_direct_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_three_param_success_direct_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 three-param-success-direct-call 失败: {stage4_three_param_success_direct_call_compiled.returncode}")
+        stage4_three_param_success_direct_call_text = stage4_three_param_success_direct_call_ir.read_text(encoding="utf-8")
+        for needle in _bootstrap_three_param_success_direct_call_needles():
+            if needle not in stage4_three_param_success_direct_call_text:
+                raise CliError(f"stage3 输出 three-param-success-direct-call 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_three_param_success_direct_call_ir, work_dir / "stage4-three-param-success-direct-call", 0, work_dir)
+        stage4_three_param_member_str_direct_call_source = work_dir / "stage4-three-param-member-str-direct-call.ez"
+        stage4_three_param_member_str_direct_call_ir = work_dir / "stage4-three-param-member-str-direct-call.ll"
+        stage4_three_param_member_str_direct_call_source.write_text(_bootstrap_three_param_member_str_direct_call_source(), encoding="utf-8")
+        stage4_three_param_member_str_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_three_param_member_str_direct_call_source), str(stage4_three_param_member_str_direct_call_ir)], text=True, capture_output=True)
+        if stage4_three_param_member_str_direct_call_compiled.stdout:
+            print(stage4_three_param_member_str_direct_call_compiled.stdout, end="")
+        if stage4_three_param_member_str_direct_call_compiled.stderr:
+            print(stage4_three_param_member_str_direct_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_three_param_member_str_direct_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 three-param-member-str-direct-call 失败: {stage4_three_param_member_str_direct_call_compiled.returncode}")
+        stage4_three_param_member_str_direct_call_text = stage4_three_param_member_str_direct_call_ir.read_text(encoding="utf-8")
+        for needle in _bootstrap_three_param_member_str_direct_call_needles():
+            if needle not in stage4_three_param_member_str_direct_call_text:
+                raise CliError(f"stage3 输出 three-param-member-str-direct-call 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_three_param_member_str_direct_call_ir, work_dir / "stage4-three-param-member-str-direct-call", 0, work_dir)
         stage4_two_str_param_forwarded_direct_call_source = work_dir / "stage4-two-str-param-forwarded-direct-call.ez"
         stage4_two_str_param_forwarded_direct_call_ir = work_dir / "stage4-two-str-param-forwarded-direct-call.ll"
-        stage4_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
+        stage4_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_main_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
         stage4_two_str_param_forwarded_direct_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_str_param_forwarded_direct_call_source), str(stage4_two_str_param_forwarded_direct_call_ir)], text=True, capture_output=True)
         if stage4_two_str_param_forwarded_direct_call_compiled.stdout:
             print(stage4_two_str_param_forwarded_direct_call_compiled.stdout, end="")
@@ -1424,8 +1546,40 @@ def cmd_bootstrap_check(args) -> int:
         if stage4_two_str_param_forwarded_direct_call_compiled.returncode != 0:
             raise CliError(f"stage3 编译 two-str-param-forwarded-direct-call 失败: {stage4_two_str_param_forwarded_direct_call_compiled.returncode}")
         stage4_two_str_param_forwarded_direct_call_text = stage4_two_str_param_forwarded_direct_call_ir.read_text(encoding="utf-8")
-        if "define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "define i32 @compileSource(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)" not in stage4_two_str_param_forwarded_direct_call_text or "ret i32 %tmp" not in stage4_two_str_param_forwarded_direct_call_text:
-            raise CliError("stage3 输出 two-str-param-forwarded-direct-call 缺少双 Str 参数转发直接调用 IR")
+        for needle in _bootstrap_main_two_str_param_forwarded_direct_call_needles():
+            if needle not in stage4_two_str_param_forwarded_direct_call_text:
+                raise CliError(f"stage3 输出 two-str-param-forwarded-direct-call 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_two_str_param_forwarded_direct_call_ir, work_dir / "stage4-two-str-param-forwarded-direct-call", 7, work_dir)
+        stage4_two_str_param_forwarded_emit_result_call_source = work_dir / "stage4-two-str-param-forwarded-emit-result-call.ez"
+        stage4_two_str_param_forwarded_emit_result_call_ir = work_dir / "stage4-two-str-param-forwarded-emit-result-call.ll"
+        stage4_two_str_param_forwarded_emit_result_call_source.write_text(_bootstrap_main_two_str_param_forwarded_emit_result_call_source(), encoding="utf-8")
+        stage4_two_str_param_forwarded_emit_result_call_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_str_param_forwarded_emit_result_call_source), str(stage4_two_str_param_forwarded_emit_result_call_ir)], text=True, capture_output=True)
+        if stage4_two_str_param_forwarded_emit_result_call_compiled.stdout:
+            print(stage4_two_str_param_forwarded_emit_result_call_compiled.stdout, end="")
+        if stage4_two_str_param_forwarded_emit_result_call_compiled.stderr:
+            print(stage4_two_str_param_forwarded_emit_result_call_compiled.stderr, end="", file=sys.stderr)
+        if stage4_two_str_param_forwarded_emit_result_call_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 two-str-param-forwarded-emit-result-call 失败: {stage4_two_str_param_forwarded_emit_result_call_compiled.returncode}")
+        stage4_two_str_param_forwarded_emit_result_call_text = stage4_two_str_param_forwarded_emit_result_call_ir.read_text(encoding="utf-8")
+        for needle in _bootstrap_main_two_str_param_forwarded_emit_result_call_needles():
+            if needle not in stage4_two_str_param_forwarded_emit_result_call_text:
+                raise CliError(f"stage3 输出 two-str-param-forwarded-emit-result-call 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_two_str_param_forwarded_emit_result_call_ir, work_dir / "stage4-two-str-param-forwarded-emit-result-call", 0, work_dir)
+        stage4_two_str_param_forwarded_emit_result_call_failure_source = work_dir / "stage4-two-str-param-forwarded-emit-result-call-failure.ez"
+        stage4_two_str_param_forwarded_emit_result_call_failure_ir = work_dir / "stage4-two-str-param-forwarded-emit-result-call-failure.ll"
+        stage4_two_str_param_forwarded_emit_result_call_failure_source.write_text(_bootstrap_main_two_str_param_forwarded_emit_result_call_failure_source(), encoding="utf-8")
+        stage4_two_str_param_forwarded_emit_result_call_failure_compiled = subprocess.run([str(stage3_compiler), str(stage4_two_str_param_forwarded_emit_result_call_failure_source), str(stage4_two_str_param_forwarded_emit_result_call_failure_ir)], text=True, capture_output=True)
+        if stage4_two_str_param_forwarded_emit_result_call_failure_compiled.stdout:
+            print(stage4_two_str_param_forwarded_emit_result_call_failure_compiled.stdout, end="")
+        if stage4_two_str_param_forwarded_emit_result_call_failure_compiled.stderr:
+            print(stage4_two_str_param_forwarded_emit_result_call_failure_compiled.stderr, end="", file=sys.stderr)
+        if stage4_two_str_param_forwarded_emit_result_call_failure_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 two-str-param-forwarded-emit-result-call-failure 失败: {stage4_two_str_param_forwarded_emit_result_call_failure_compiled.returncode}")
+        stage4_two_str_param_forwarded_emit_result_call_failure_text = stage4_two_str_param_forwarded_emit_result_call_failure_ir.read_text(encoding="utf-8")
+        for needle in _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_needles():
+            if needle not in stage4_two_str_param_forwarded_emit_result_call_failure_text:
+                raise CliError(f"stage3 输出 two-str-param-forwarded-emit-result-call-failure 缺少 {needle}")
+        _link_and_run_bootstrap_ir(stage4_two_str_param_forwarded_emit_result_call_failure_ir, work_dir / "stage4-two-str-param-forwarded-emit-result-call-failure", 1, work_dir)
         stage4_many_calls_source = work_dir / "stage4-local-many-calls.ez"
         stage4_many_calls_ir = work_dir / "stage4-local-many-calls.ll"
         stage4_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
@@ -1546,7 +1700,12 @@ def cmd_bootstrap_check(args) -> int:
         verify_stage4_repeat("call-member-compare", stage4_call_member_compare_source, stage4_call_member_compare_ir)
         verify_stage4_repeat("two-param-call-member-compare", stage4_two_param_call_member_compare_source, stage4_two_param_call_member_compare_ir)
         verify_stage4_repeat("two-param-direct-call", stage4_two_param_direct_call_source, stage4_two_param_direct_call_ir)
+        verify_stage4_repeat("three-param-direct-call", stage4_three_param_direct_call_source, stage4_three_param_direct_call_ir)
+        verify_stage4_repeat("three-param-success-direct-call", stage4_three_param_success_direct_call_source, stage4_three_param_success_direct_call_ir)
+        verify_stage4_repeat("three-param-member-str-direct-call", stage4_three_param_member_str_direct_call_source, stage4_three_param_member_str_direct_call_ir)
         verify_stage4_repeat("two-str-param-forwarded-direct-call", stage4_two_str_param_forwarded_direct_call_source, stage4_two_str_param_forwarded_direct_call_ir)
+        verify_stage4_repeat("two-str-param-forwarded-emit-result-call", stage4_two_str_param_forwarded_emit_result_call_source, stage4_two_str_param_forwarded_emit_result_call_ir)
+        verify_stage4_repeat("two-str-param-forwarded-emit-result-call-failure", stage4_two_str_param_forwarded_emit_result_call_failure_source, stage4_two_str_param_forwarded_emit_result_call_failure_ir)
         verify_stage4_repeat("call-binary", stage4_call_binary_source, stage4_call_binary_ir)
         verify_stage4_repeat("call-ternary", stage4_call_ternary_source, stage4_call_ternary_ir)
         verify_stage4_repeat("call-ternary-eq", stage4_call_ternary_eq_source, stage4_call_ternary_eq_ir)
@@ -1730,10 +1889,36 @@ def cmd_bootstrap_check(args) -> int:
         stage3_two_param_direct_call_source.write_text(_bootstrap_two_param_direct_call_source(), encoding="utf-8")
         compile_stage2_sample("two-param-direct-call", stage3_two_param_direct_call_source, stage3_two_param_direct_call_ir, ["@.str.arg.name = private unnamed_addr constant [5 x i8]", 'c"main\\00"', "define i32 @requireSymbol(i32 %result, i8* %name)", "call i32 @requireSymbol(i32 2, i8* %nameArg)", "ret i32 %tmp"])
         _link_and_run_bootstrap_ir(stage3_two_param_direct_call_ir, work_dir / "stage3-two-param-direct-call", 2, work_dir)
+        stage3_three_param_direct_call_source = work_dir / "stage3-three-param-direct-call.ez"
+        stage3_three_param_direct_call_ir = work_dir / "stage3-three-param-direct-call.ll"
+        stage3_three_param_direct_call_source.write_text(_bootstrap_three_param_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("three-param-direct-call", stage3_three_param_direct_call_source, stage3_three_param_direct_call_ir, _bootstrap_three_param_direct_call_needles())
+        _link_and_run_bootstrap_ir(stage3_three_param_direct_call_ir, work_dir / "stage3-three-param-direct-call", 1, work_dir)
+        stage3_three_param_success_direct_call_source = work_dir / "stage3-three-param-success-direct-call.ez"
+        stage3_three_param_success_direct_call_ir = work_dir / "stage3-three-param-success-direct-call.ll"
+        stage3_three_param_success_direct_call_source.write_text(_bootstrap_three_param_success_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("three-param-success-direct-call", stage3_three_param_success_direct_call_source, stage3_three_param_success_direct_call_ir, _bootstrap_three_param_success_direct_call_needles())
+        _link_and_run_bootstrap_ir(stage3_three_param_success_direct_call_ir, work_dir / "stage3-three-param-success-direct-call", 0, work_dir)
+        stage3_three_param_member_str_direct_call_source = work_dir / "stage3-three-param-member-str-direct-call.ez"
+        stage3_three_param_member_str_direct_call_ir = work_dir / "stage3-three-param-member-str-direct-call.ll"
+        stage3_three_param_member_str_direct_call_source.write_text(_bootstrap_three_param_member_str_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("three-param-member-str-direct-call", stage3_three_param_member_str_direct_call_source, stage3_three_param_member_str_direct_call_ir, _bootstrap_three_param_member_str_direct_call_needles())
+        _link_and_run_bootstrap_ir(stage3_three_param_member_str_direct_call_ir, work_dir / "stage3-three-param-member-str-direct-call", 0, work_dir)
         stage3_two_str_param_forwarded_direct_call_source = work_dir / "stage3-two-str-param-forwarded-direct-call.ez"
         stage3_two_str_param_forwarded_direct_call_ir = work_dir / "stage3-two-str-param-forwarded-direct-call.ll"
-        stage3_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
-        compile_stage2_sample("two-str-param-forwarded-direct-call", stage3_two_str_param_forwarded_direct_call_source, stage3_two_str_param_forwarded_direct_call_ir, ["define i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "define i32 @compileSource(i8* %sourceText, i8* %outPath)", "call i32 @pipelineCompileSourceToIrFile(i8* %sourceText, i8* %outPath)", "ret i32 %tmp"])
+        stage3_two_str_param_forwarded_direct_call_source.write_text(_bootstrap_main_two_str_param_forwarded_direct_call_source(), encoding="utf-8")
+        compile_stage2_sample("two-str-param-forwarded-direct-call", stage3_two_str_param_forwarded_direct_call_source, stage3_two_str_param_forwarded_direct_call_ir, _bootstrap_main_two_str_param_forwarded_direct_call_needles())
+        _link_and_run_bootstrap_ir(stage3_two_str_param_forwarded_direct_call_ir, work_dir / "stage3-two-str-param-forwarded-direct-call", 7, work_dir)
+        stage3_two_str_param_forwarded_emit_result_call_source = work_dir / "stage3-two-str-param-forwarded-emit-result-call.ez"
+        stage3_two_str_param_forwarded_emit_result_call_ir = work_dir / "stage3-two-str-param-forwarded-emit-result-call.ll"
+        stage3_two_str_param_forwarded_emit_result_call_source.write_text(_bootstrap_main_two_str_param_forwarded_emit_result_call_source(), encoding="utf-8")
+        compile_stage2_sample("two-str-param-forwarded-emit-result-call", stage3_two_str_param_forwarded_emit_result_call_source, stage3_two_str_param_forwarded_emit_result_call_ir, _bootstrap_main_two_str_param_forwarded_emit_result_call_needles())
+        _link_and_run_bootstrap_ir(stage3_two_str_param_forwarded_emit_result_call_ir, work_dir / "stage3-two-str-param-forwarded-emit-result-call", 0, work_dir)
+        stage3_two_str_param_forwarded_emit_result_call_failure_source = work_dir / "stage3-two-str-param-forwarded-emit-result-call-failure.ez"
+        stage3_two_str_param_forwarded_emit_result_call_failure_ir = work_dir / "stage3-two-str-param-forwarded-emit-result-call-failure.ll"
+        stage3_two_str_param_forwarded_emit_result_call_failure_source.write_text(_bootstrap_main_two_str_param_forwarded_emit_result_call_failure_source(), encoding="utf-8")
+        compile_stage2_sample("two-str-param-forwarded-emit-result-call-failure", stage3_two_str_param_forwarded_emit_result_call_failure_source, stage3_two_str_param_forwarded_emit_result_call_failure_ir, _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_needles())
+        _link_and_run_bootstrap_ir(stage3_two_str_param_forwarded_emit_result_call_failure_ir, work_dir / "stage3-two-str-param-forwarded-emit-result-call-failure", 1, work_dir)
         stage3_guard_call_return_source = work_dir / "stage3-guard-call-return.ez"
         stage3_guard_call_return_ir = work_dir / "stage3-guard-call-return.ll"
         stage3_guard_call_return_source.write_text("struct Symbol { kind: I32; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const symbol = Symbol(kind = 2); (symbol.kind != symbolConst) ? { return emptySymbol(); }; return symbol; };\n", encoding="utf-8")

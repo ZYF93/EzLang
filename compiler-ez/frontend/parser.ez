@@ -75,6 +75,7 @@ export struct ConstructFieldsResult {
     firstTypeName: Str;
     typeFieldNamesText: Str;
     typeNamesText: Str;
+    valueTextsText: Str;
 };
 
 export const makeParserState = (lexer: LexerState, current: Token): ParserState => {
@@ -224,6 +225,7 @@ export const collectConstructFields = (open: ParserState): ConstructFieldsResult
     let firstTypeName: Str = "";
     let typeFieldNamesText: Str = "|";
     let typeNamesText: Str = "|";
+    let valueTextsText: Str = "|";
     let cursor = advanceParser(state = open);
     let parenDepth: I32 = 1;
     loop {
@@ -244,8 +246,13 @@ export const collectConstructFields = (open: ParserState): ConstructFieldsResult
             const equalsToken = advanceParser(state = cursor);
             (isTokenText(token = equalsToken.current, text = "=")) ? {
                 const valueToken = advanceParser(state = equalsToken);
+                const isNewField = !nameSetContains(names = names, name = fieldName);
                 names = addUniqueName(names = names, name = fieldName);
                 let valueTypeName = literalTypeName(token = valueToken.current);
+                let valueText = valueToken.current.text;
+                (valueToken.current.kind == tokenKeyword && isTokenText(token = valueToken.current, text = "true")) ? { valueText = "1"; };
+                (valueToken.current.kind == tokenKeyword && isTokenText(token = valueToken.current, text = "false")) ? { valueText = "0"; };
+                (isNewField) ? { valueTextsText = format(template = "{}{}|", args = [valueTextsText, valueText]); };
                 let valueEnd = valueToken;
                 (valueToken.current.kind == tokenIdentifier) ? {
                     const callOpenToken = advanceParser(state = valueToken);
@@ -272,11 +279,11 @@ export const collectConstructFields = (open: ParserState): ConstructFieldsResult
         };
         cursor = advanceParser(state = cursor);
     };
-    return ConstructFieldsResult(names = names, types = types, firstTypeFieldName = firstTypeFieldName, firstTypeName = firstTypeName, typeFieldNamesText = typeFieldNamesText, typeNamesText = typeNamesText);
+    return ConstructFieldsResult(names = names, types = types, firstTypeFieldName = firstTypeFieldName, firstTypeName = firstTypeName, typeFieldNamesText = typeFieldNamesText, typeNamesText = typeNamesText, valueTextsText = valueTextsText);
 };
 
 export const emptyConstructFieldsResult = (): ConstructFieldsResult => {
-    return ConstructFieldsResult(names = emptyNameSet(), types = emptyParserStringMap(), firstTypeFieldName = "", firstTypeName = "", typeFieldNamesText = "|", typeNamesText = "|");
+    return ConstructFieldsResult(names = emptyNameSet(), types = emptyParserStringMap(), firstTypeFieldName = "", firstTypeName = "", typeFieldNamesText = "|", typeNamesText = "|", valueTextsText = "|");
 };
 
 export const collectReturnConstructFields = (state: ParserState): ConstructFieldsResult => {
@@ -1168,6 +1175,7 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
     let localBools: Dict<Str, Str> = {};
     let localMemberBools: Dict<Str, Str> = {};
     let localMemberIntegers: Dict<Str, Str> = {};
+    let localMemberStrings: Dict<Str, Str> = {};
     let localCalls: Dict<Str, Str> = {};
     let localTokenKinds: Dict<Str, Str> = {};
     let localNodeNames: Dict<Str, Str> = {};
@@ -1672,6 +1680,10 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                                                 const constructMemberKey = format(template = "{}.{}", args = [nameToken.current.text, constructFieldName]);
                                                 localMemberIntegers[constructMemberKey] = constructFieldValue.current.text;
                                             };
+                                            (constructFieldValue.current.kind == tokenString) ? {
+                                                const constructMemberKey = format(template = "{}.{}", args = [nameToken.current.text, constructFieldName]);
+                                                localMemberStrings[constructMemberKey] = constructFieldValue.current.text;
+                                            };
                                             (constructFieldValue.current.kind == tokenIdentifier) ? {
                                                 const constructFieldConstantText = kindConstantIntegerText(name = constructFieldValue.current.text);
                                                 (!strEqual(a = constructFieldConstantText, b = "")) ? {
@@ -1816,7 +1828,7 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                 const openConstruct = advanceParser(state = left);
                 (isTokenText(token = openConstruct.current, text = "(")) ? {
                     const constructFields = collectConstructFields(open = openConstruct);
-                    return ReturnExprSummary(valueText = "", leftText = constructFields.names.itemsText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "construct", thenText = "", elseText = "", callName = "", constructName = left.current.text, memberName = "", identifierName = constructFields.typeFieldNamesText, callArgValuesText = "", leftIdentifierName = "", stringText = constructFields.typeNamesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
+                    return ReturnExprSummary(valueText = "", leftText = constructFields.names.itemsText, operatorText = "", rightText = "", secondOperatorText = "", thirdText = "", groupSide = "construct", thenText = "", elseText = "", callName = "", constructName = left.current.text, memberName = "", identifierName = constructFields.typeFieldNamesText, callArgValuesText = constructFields.valueTextsText, leftIdentifierName = "", stringText = constructFields.typeNamesText, logicalOperatorText = "", rightOperatorText = "", rightSecondIntegerText = "");
                 };
             };
             (isTokenText(token = left.current, text = "(")) ? {
@@ -2037,6 +2049,8 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                                 let callValueEnd = callScan;
                                 let valueTypeName = literalTypeName(token = valueToken.current);
                                 callArgValueText = valueToken.current.text;
+                                (valueToken.current.kind == tokenKeyword && isTokenText(token = valueToken.current, text = "true")) ? { callArgValueText = "1"; };
+                                (valueToken.current.kind == tokenKeyword && isTokenText(token = valueToken.current, text = "false")) ? { callArgValueText = "0"; };
                                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localStrings, key = valueToken.current.text)) ? {
                                     valueTypeName = "Str";
                                     callArgValueText = localStrings[valueToken.current.text];
@@ -2058,6 +2072,20 @@ export const functionReturnExprSummary = (state: ParserState, paramTypes: Dict<S
                                     callArgValueText = valueToken.current.text;
                                 };
                                 (valueToken.current.kind == tokenIdentifier && dictHas<Str, Str>(this = #localBools, key = valueToken.current.text)) ? { valueTypeName = "Bool"; };
+                                (valueToken.current.kind == tokenIdentifier) ? {
+                                    const memberDotToken = advanceParser(state = valueToken);
+                                    (isTokenText(token = memberDotToken.current, text = ".")) ? {
+                                        const memberToken = advanceParser(state = memberDotToken);
+                                        (memberToken.current.kind == tokenIdentifier) ? {
+                                            const memberKey = format(template = "{}.{}", args = [valueToken.current.text, memberToken.current.text]);
+                                            (dictHas<Str, Str>(this = #localMemberStrings, key = memberKey)) ? {
+                                                valueTypeName = "Str";
+                                                callArgValueText = localMemberStrings[memberKey];
+                                                callValueEnd = memberToken;
+                                            };
+                                        };
+                                    };
+                                };
                                 (valueToken.current.kind == tokenTypeIdentifier) ? {
                                     const constructOpen = advanceParser(state = valueToken);
                                     (isTokenText(token = constructOpen.current, text = "(")) ? {

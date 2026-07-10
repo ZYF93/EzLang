@@ -91,6 +91,7 @@ ez run path/to/file.ez # 直接运行任意单文件源码
 ez test               # 编译并执行测试
 ez fmt                # 格式化当前目录下的 .ez 文件
 ez bootstrap-status   # 查看 EzLang 自举路线状态
+ez bootstrap-check --quick # 运行 stage1 快速自举门禁
 ez install            # 安装 project.toml 中的依赖
 ```
 

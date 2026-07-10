@@ -4,7 +4,7 @@ from "./analyzer.ez" import { analyzeTopLevel };
 from "./emitter.ez" import { EmitResult, emitProgramToFile, makeEmitResult };
 from "std/crypto" import { cryptoSha256Hex };
 from "std/fmt" import { format, toString };
-from "std/fs" import { appendFile, mkdir, readFile, writeFile };
+from "std/fs" import { appendFile, exists, mkdir, readFile, writeFile };
 from "std/str" import { strByteLen, strFromBytes, strToBytes };
 
 export struct BuildEmitter {
@@ -114,11 +114,19 @@ export const pipelineCompileSourceToIrFileWithHooks = (sourceText: Str, outPath:
     const analyzeArtifact = emitHookArtifact(context = hooks.afterAnalyze, kind = "after_analyze", name = "after_analyze.txt", content = format(template = "errors={}", args = [toString<I32>(value = analysis.errorCount)]));
     (!analyzeArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
     const emitted = emitProgramToFile(analysis = analysis, outPath = outPath);
-    (!emitted.ok) ? { return emitted; };
+    (!emitted.ok) ? {
+        const failedBuildArtifact = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "after_build.ll", content = format(template = "errors={}", args = [toString<I32>(value = emitted.errorCount)]));
+        (!failedBuildArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+        const failedBuildSummary = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "build_summary.txt", content = format(template = "ir={};errors={}", args = [emitted.ir, toString<I32>(value = emitted.errorCount)]));
+        (!failedBuildSummary.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+        return emitted;
+    };
     const builtIr = strFromBytes(data = readFile(path = outPath));
     (!builtIr.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
     const buildArtifact = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "after_build.ll", content = builtIr.value);
     (!buildArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const buildSummary = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "build_summary.txt", content = format(template = "ir={};errors={}", args = [emitted.ir, toString<I32>(value = emitted.errorCount)]));
+    (!buildSummary.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
     return emitted;
 };
 
@@ -127,10 +135,24 @@ export const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): Em
     return pipelineCompileSourceToIrFileWithHooks(sourceText = sourceText, outPath = outPath, hooks = hooks);
 };
 
+export const emitFileInputFailureArtifacts = (inputPath: Str, hooks: CompileHooks): EmitResult => {
+    mkdir(path = hooks.emitter.artifactDir);
+    const beforeBuild = emitHookArtifact(context = hooks.beforeBuild, kind = "before_build", name = "before_build.txt", content = format(template = "input={}", args = [inputPath]));
+    (!beforeBuild.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const failedBuildArtifact = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "after_build.ll", content = "errors=1");
+    (!failedBuildArtifact.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    const failedBuildSummary = emitHookArtifact(context = hooks.afterBuild, kind = "after_build", name = "build_summary.txt", content = "ir=;errors=1");
+    (!failedBuildSummary.ok) ? { return makeEmitResult(ok = false, ir = "", errorCount = 1); };
+    return makeEmitResult(ok = false, ir = "", errorCount = 1);
+};
+
 export const pipelineCompileFileToIrFileWithHooks = (inputPath: Str, outPath: Str, hooks: CompileHooks): EmitResult => {
+    (!exists(path = inputPath)) ? {
+        return emitFileInputFailureArtifacts(inputPath = inputPath, hooks = hooks);
+    };
     const sourceText = strFromBytes(data = readFile(path = inputPath));
     (!sourceText.ok) ? {
-        return makeEmitResult(ok = false, ir = "", errorCount = 1);
+        return emitFileInputFailureArtifacts(inputPath = inputPath, hooks = hooks);
     };
     const sourceValue = sourceText.value;
     return pipelineCompileSourceToIrFileWithHooks(sourceText = sourceValue, outPath = outPath, hooks = hooks);

@@ -1,0 +1,1 @@
+ir=/private/var/folders/bh/3hznjdv91ks5k2tdcsftfg200000gp/T/pytest-of-beicaizhishen/pytest-1402/test_bootstrap_check_builds_st0/stage1-compiler-index.repeat.ll;errors=0

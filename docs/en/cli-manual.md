@@ -118,6 +118,16 @@ ez fmt --project project.toml --check src/index.ez
 
 When files or directories are passed, only those `.ez` files are processed. Without paths, the command recursively formats `.ez` files under the command's working directory. `--check` / `--dry-run` checks formatting without writing files.
 
+## Bootstrap Checks
+
+```bash
+ez bootstrap-status
+ez bootstrap-check
+ez bootstrap-check --quick
+```
+
+`bootstrap-status` reports whether the key bootstrap roadmap, compiler sources, frontend sources, standard library, and runtime boundaries are present. `bootstrap-check` runs the full bootstrap smoke: stage0 builds the Ez stage1 compiler, then later stage artifacts, repeat manifests, and build artifact manifests are verified. `--quick` runs only the stage1 fast gate: it builds stage1, runs the stage1 smoke, compiles a small core sample set plus `compiler-ez/index.ez`, and writes `stage1-manifest.txt`, `stage1-repeat-manifest.txt`, and `stage1-artifacts-manifest.tsv` for faster iteration.
+
 ## Release
 
 ```bash

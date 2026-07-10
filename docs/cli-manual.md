@@ -118,6 +118,16 @@ ez fmt --project project.toml --check src/index.ez
 
 传入文件或目录时只处理指定路径；未传路径时递归格式化执行命令所在目录下的 `.ez` 文件。`--check` / `--dry-run` 只检查，不写回。
 
+## 自举检查
+
+```bash
+ez bootstrap-status
+ez bootstrap-check
+ez bootstrap-check --quick
+```
+
+`bootstrap-status` 输出自举路线中关键源码、文档与运行时边界的存在状态。`bootstrap-check` 执行完整自举 smoke：用宿主 stage0 构建 Ez 版 stage1 编译器，继续生成并验证后续 stage 产物、重复编译 manifest 与构建产物 manifest。`--quick` 只运行 stage1 快速门禁：构建 stage1、运行 stage1 smoke、编译少量核心样例与 `compiler-ez/index.ez`，并写出 `stage1-manifest.txt`、`stage1-repeat-manifest.txt` 和 `stage1-artifacts-manifest.tsv`，适合在开发中快速确认自举链前半段没有断裂。
+
 ## 发布
 
 ```bash
