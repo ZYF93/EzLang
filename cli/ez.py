@@ -762,6 +762,30 @@ def _bootstrap_main_two_str_param_forwarded_emit_result_call_failure_needles() -
     return _bootstrap_main_two_str_param_forwarded_emit_result_call_needles() + ["ret i32 1"]
 
 
+def _bootstrap_local_call_typed_let_source() -> str:
+    return "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const ignored = first(); let value: I32 = second(); return value; };\n"
+
+
+def _bootstrap_local_call_typed_let_copy_source() -> str:
+    return "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias; };\n"
+
+
+def _bootstrap_local_call_typed_let_copy_binary_source() -> str:
+    return "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias + 2; };\n"
+
+
+def _bootstrap_local_call_typed_let_copy_ternary_source() -> str:
+    return "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias >= 40 ? 7 : 3; };\n"
+
+
+def _bootstrap_local_call_typed_let_copy_ternary_variant_source(operator: str, right: int, then_value: int) -> str:
+    return (
+        "const first = (): I32 => { return 1; };\n"
+        "const second = (): I32 => { return 40; };\n"
+        f"const main = (): I32 => {{ const ignored = first(); let value: I32 = second(); const alias = value; return alias {operator} {right} ? {then_value} : 3; }};\n"
+    )
+
+
 def _bootstrap_nested_member_guard_return_source() -> str:
     return "struct Node { kind: I32; }; struct Result { node: Node; }; const makeSymbolMembers = (): I32 => { return 2; }; const emptySymbol = (): I32 => { return 0; }; const main = (): I32 => { const result = Result(node = Node(kind = 3)); (result.node.kind == astStructDecl) ? { return makeSymbolMembers(); }; return emptySymbol(); };\n"
 
@@ -895,6 +919,15 @@ def cmd_bootstrap_check(args) -> int:
             ("string-newline", "const main = (): I32 => { return strEqual(a = \"a\\nb\", b = \"a\\nb\") ? 0 : 1; };\n", ["@.str.left = private unnamed_addr constant [4 x i8]", "c\"a\\0Ab\\00\"", "select i1 %cond, i32 0, i32 1"]),
             ("call", "const answer = (): I32 => { return 42; };\nconst main = (): I32 => { const value = answer(); return value; };\n", ["define i32 @answer()", "call i32 @answer()"]),
             ("local-calls", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const ignored = first(); const value = second(); return value; };\n", ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-typed-let", _bootstrap_local_call_typed_let_source(), ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-typed-let-copy", _bootstrap_local_call_typed_let_copy_source(), ["define i32 @second()", "call i32 @second()"]),
+            ("local-call-typed-let-copy-binary", _bootstrap_local_call_typed_let_copy_binary_source(), ["call i32 @second()", "add i32 %call, 2"]),
+            ("local-call-typed-let-copy-ternary", _bootstrap_local_call_typed_let_copy_ternary_source(), ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"]),
+            ("local-call-typed-let-copy-ternary-eq", _bootstrap_local_call_typed_let_copy_ternary_variant_source("==", 40, 11), ["call i32 @second()", "icmp eq i32 %call, 40", "select i1 %cond, i32 11, i32 3"]),
+            ("local-call-typed-let-copy-ternary-ne", _bootstrap_local_call_typed_let_copy_ternary_variant_source("!=", 41, 12), ["call i32 @second()", "icmp ne i32 %call, 41", "select i1 %cond, i32 12, i32 3"]),
+            ("local-call-typed-let-copy-ternary-lt", _bootstrap_local_call_typed_let_copy_ternary_variant_source("<", 41, 13), ["call i32 @second()", "icmp slt i32 %call, 41", "select i1 %cond, i32 13, i32 3"]),
+            ("local-call-typed-let-copy-ternary-le", _bootstrap_local_call_typed_let_copy_ternary_variant_source("<=", 40, 14), ["call i32 @second()", "icmp sle i32 %call, 40", "select i1 %cond, i32 14, i32 3"]),
+            ("local-call-typed-let-copy-ternary-gt", _bootstrap_local_call_typed_let_copy_ternary_variant_source(">", 39, 15), ["call i32 @second()", "icmp sgt i32 %call, 39", "select i1 %cond, i32 15, i32 3"]),
             ("local-call-copy", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const value = second(); const alias = value; return alias; };\n", ["define i32 @second()", "call i32 @second()"]),
             ("local-call-assign-copy", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 42; };\nconst main = (): I32 => { const value = second(); let alias = first(); alias = value; return alias; };\n", ["define i32 @second()", "call i32 @second()"]),
             ("local-call-copy-binary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const value = second(); const alias = value; return alias + 2; };\n", ["call i32 @second()", "add i32 %call, 2"]),
@@ -909,6 +942,7 @@ def cmd_bootstrap_check(args) -> int:
             ("local-call-ternary", "const first = (): I32 => { return 1; };\nconst second = (): I32 => { return 40; };\nconst main = (): I32 => { const ignored = first(); const value = second(); return value >= 40 ? 7 : 3; };\n", ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"]),
             ("local-many-ints", _bootstrap_many_local_ints_source(), ["ret i32 40"]),
             ("local-many-calls", _bootstrap_many_local_calls_source(), ["define i32 @finalCall()", "call i32 @finalCall()"]),
+            ("local-many-let-calls", _bootstrap_many_local_calls_source(local_keyword="let"), ["define i32 @finalCall()", "call i32 @finalCall()"]),
         ]
         if args.quick:
             samples = samples[:2]
@@ -1435,6 +1469,84 @@ def cmd_bootstrap_check(args) -> int:
         if "define i32 @meaning()" not in stage4_call_text or "call i32 @meaning()" not in stage4_call_text:
             raise CliError("stage3 输出 call 缺少函数定义或调用 IR")
         _link_and_run_bootstrap_ir(stage4_call_ir, work_dir / "stage4-call", 42, work_dir)
+        stage4_local_call_typed_let_source = work_dir / "stage4-local-call-typed-let.ez"
+        stage4_local_call_typed_let_ir = work_dir / "stage4-local-call-typed-let.ll"
+        stage4_local_call_typed_let_source.write_text(_bootstrap_local_call_typed_let_source(), encoding="utf-8")
+        stage4_local_call_typed_let_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_call_typed_let_source), str(stage4_local_call_typed_let_ir)], text=True, capture_output=True)
+        if stage4_local_call_typed_let_compiled.stdout:
+            print(stage4_local_call_typed_let_compiled.stdout, end="")
+        if stage4_local_call_typed_let_compiled.stderr:
+            print(stage4_local_call_typed_let_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_call_typed_let_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-call-typed-let 失败: {stage4_local_call_typed_let_compiled.returncode}")
+        stage4_local_call_typed_let_text = stage4_local_call_typed_let_ir.read_text(encoding="utf-8")
+        if "define i32 @second()" not in stage4_local_call_typed_let_text or "call i32 @second()" not in stage4_local_call_typed_let_text:
+            raise CliError("stage3 输出 local-call-typed-let 缺少 typed let 局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_local_call_typed_let_ir, work_dir / "stage4-local-call-typed-let", 42, work_dir)
+        stage4_local_call_typed_let_copy_source = work_dir / "stage4-local-call-typed-let-copy.ez"
+        stage4_local_call_typed_let_copy_ir = work_dir / "stage4-local-call-typed-let-copy.ll"
+        stage4_local_call_typed_let_copy_source.write_text(_bootstrap_local_call_typed_let_copy_source(), encoding="utf-8")
+        stage4_local_call_typed_let_copy_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_call_typed_let_copy_source), str(stage4_local_call_typed_let_copy_ir)], text=True, capture_output=True)
+        if stage4_local_call_typed_let_copy_compiled.stdout:
+            print(stage4_local_call_typed_let_copy_compiled.stdout, end="")
+        if stage4_local_call_typed_let_copy_compiled.stderr:
+            print(stage4_local_call_typed_let_copy_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_call_typed_let_copy_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-call-typed-let-copy 失败: {stage4_local_call_typed_let_copy_compiled.returncode}")
+        stage4_local_call_typed_let_copy_text = stage4_local_call_typed_let_copy_ir.read_text(encoding="utf-8")
+        if "define i32 @second()" not in stage4_local_call_typed_let_copy_text or "call i32 @second()" not in stage4_local_call_typed_let_copy_text:
+            raise CliError("stage3 输出 local-call-typed-let-copy 缺少 typed let copy 局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_local_call_typed_let_copy_ir, work_dir / "stage4-local-call-typed-let-copy", 42, work_dir)
+        stage4_local_call_typed_let_copy_binary_source = work_dir / "stage4-local-call-typed-let-copy-binary.ez"
+        stage4_local_call_typed_let_copy_binary_ir = work_dir / "stage4-local-call-typed-let-copy-binary.ll"
+        stage4_local_call_typed_let_copy_binary_source.write_text(_bootstrap_local_call_typed_let_copy_binary_source(), encoding="utf-8")
+        stage4_local_call_typed_let_copy_binary_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_call_typed_let_copy_binary_source), str(stage4_local_call_typed_let_copy_binary_ir)], text=True, capture_output=True)
+        if stage4_local_call_typed_let_copy_binary_compiled.stdout:
+            print(stage4_local_call_typed_let_copy_binary_compiled.stdout, end="")
+        if stage4_local_call_typed_let_copy_binary_compiled.stderr:
+            print(stage4_local_call_typed_let_copy_binary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_call_typed_let_copy_binary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-call-typed-let-copy-binary 失败: {stage4_local_call_typed_let_copy_binary_compiled.returncode}")
+        stage4_local_call_typed_let_copy_binary_text = stage4_local_call_typed_let_copy_binary_ir.read_text(encoding="utf-8")
+        if "call i32 @second()" not in stage4_local_call_typed_let_copy_binary_text or "add i32 %call, 2" not in stage4_local_call_typed_let_copy_binary_text:
+            raise CliError("stage3 输出 local-call-typed-let-copy-binary 缺少 typed let copy binary 局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_local_call_typed_let_copy_binary_ir, work_dir / "stage4-local-call-typed-let-copy-binary", 42, work_dir)
+        stage4_local_call_typed_let_copy_ternary_source = work_dir / "stage4-local-call-typed-let-copy-ternary.ez"
+        stage4_local_call_typed_let_copy_ternary_ir = work_dir / "stage4-local-call-typed-let-copy-ternary.ll"
+        stage4_local_call_typed_let_copy_ternary_source.write_text(_bootstrap_local_call_typed_let_copy_ternary_source(), encoding="utf-8")
+        stage4_local_call_typed_let_copy_ternary_compiled = subprocess.run([str(stage3_compiler), str(stage4_local_call_typed_let_copy_ternary_source), str(stage4_local_call_typed_let_copy_ternary_ir)], text=True, capture_output=True)
+        if stage4_local_call_typed_let_copy_ternary_compiled.stdout:
+            print(stage4_local_call_typed_let_copy_ternary_compiled.stdout, end="")
+        if stage4_local_call_typed_let_copy_ternary_compiled.stderr:
+            print(stage4_local_call_typed_let_copy_ternary_compiled.stderr, end="", file=sys.stderr)
+        if stage4_local_call_typed_let_copy_ternary_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-call-typed-let-copy-ternary 失败: {stage4_local_call_typed_let_copy_ternary_compiled.returncode}")
+        stage4_local_call_typed_let_copy_ternary_text = stage4_local_call_typed_let_copy_ternary_ir.read_text(encoding="utf-8")
+        if "call i32 @second()" not in stage4_local_call_typed_let_copy_ternary_text or "icmp sge i32 %call, 40" not in stage4_local_call_typed_let_copy_ternary_text or "select i1 %cond, i32 7, i32 3" not in stage4_local_call_typed_let_copy_ternary_text:
+            raise CliError("stage3 输出 local-call-typed-let-copy-ternary 缺少 typed let copy ternary 局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_local_call_typed_let_copy_ternary_ir, work_dir / "stage4-local-call-typed-let-copy-ternary", 7, work_dir)
+        stage4_local_call_typed_let_copy_ternary_variants = [
+            ("eq", "==", 40, 11, "icmp eq i32 %call, 40"),
+            ("ne", "!=", 41, 12, "icmp ne i32 %call, 41"),
+            ("lt", "<", 41, 13, "icmp slt i32 %call, 41"),
+            ("le", "<=", 40, 14, "icmp sle i32 %call, 40"),
+            ("gt", ">", 39, 15, "icmp sgt i32 %call, 39"),
+        ]
+        for ternary_name, ternary_operator, ternary_right, ternary_then, ternary_needle in stage4_local_call_typed_let_copy_ternary_variants:
+            ternary_source = work_dir / f"stage4-local-call-typed-let-copy-ternary-{ternary_name}.ez"
+            ternary_ir = work_dir / f"stage4-local-call-typed-let-copy-ternary-{ternary_name}.ll"
+            ternary_source.write_text(_bootstrap_local_call_typed_let_copy_ternary_variant_source(ternary_operator, ternary_right, ternary_then), encoding="utf-8")
+            ternary_compiled = subprocess.run([str(stage3_compiler), str(ternary_source), str(ternary_ir)], text=True, capture_output=True)
+            if ternary_compiled.stdout:
+                print(ternary_compiled.stdout, end="")
+            if ternary_compiled.stderr:
+                print(ternary_compiled.stderr, end="", file=sys.stderr)
+            if ternary_compiled.returncode != 0:
+                raise CliError(f"stage3 编译 local-call-typed-let-copy-ternary-{ternary_name} 失败: {ternary_compiled.returncode}")
+            ternary_text = ternary_ir.read_text(encoding="utf-8")
+            if "call i32 @second()" not in ternary_text or ternary_needle not in ternary_text or f"select i1 %cond, i32 {ternary_then}, i32 3" not in ternary_text:
+                raise CliError(f"stage3 输出 local-call-typed-let-copy-ternary-{ternary_name} 缺少 typed let copy ternary 变体局部调用 IR")
+            _link_and_run_bootstrap_ir(ternary_ir, work_dir / f"stage4-local-call-typed-let-copy-ternary-{ternary_name}", ternary_then, work_dir)
         stage4_call_logical_source = work_dir / "stage4-call-logical.ez"
         stage4_call_logical_ir = work_dir / "stage4-call-logical.ll"
         stage4_call_logical_source.write_text("const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n", encoding="utf-8")
@@ -1594,6 +1706,20 @@ def cmd_bootstrap_check(args) -> int:
         if "define i32 @finalCall()" not in stage4_many_calls_text or "call i32 @finalCall()" not in stage4_many_calls_text:
             raise CliError("stage3 输出 local-many-calls 缺少大量局部调用 IR")
         _link_and_run_bootstrap_ir(stage4_many_calls_ir, work_dir / "stage4-local-many-calls", 42, work_dir)
+        stage4_many_let_calls_source = work_dir / "stage4-local-many-let-calls.ez"
+        stage4_many_let_calls_ir = work_dir / "stage4-local-many-let-calls.ll"
+        stage4_many_let_calls_source.write_text(_bootstrap_many_local_calls_source(local_keyword="let"), encoding="utf-8")
+        stage4_many_let_calls_compiled = subprocess.run([str(stage3_compiler), str(stage4_many_let_calls_source), str(stage4_many_let_calls_ir)], text=True, capture_output=True)
+        if stage4_many_let_calls_compiled.stdout:
+            print(stage4_many_let_calls_compiled.stdout, end="")
+        if stage4_many_let_calls_compiled.stderr:
+            print(stage4_many_let_calls_compiled.stderr, end="", file=sys.stderr)
+        if stage4_many_let_calls_compiled.returncode != 0:
+            raise CliError(f"stage3 编译 local-many-let-calls 失败: {stage4_many_let_calls_compiled.returncode}")
+        stage4_many_let_calls_text = stage4_many_let_calls_ir.read_text(encoding="utf-8")
+        if "define i32 @finalCall()" not in stage4_many_let_calls_text or "call i32 @finalCall()" not in stage4_many_let_calls_text:
+            raise CliError("stage3 输出 local-many-let-calls 缺少大量 let 局部调用 IR")
+        _link_and_run_bootstrap_ir(stage4_many_let_calls_ir, work_dir / "stage4-local-many-let-calls", 42, work_dir)
         stage4_many_ints_source = work_dir / "stage4-local-many-ints.ez"
         stage4_many_ints_ir = work_dir / "stage4-local-many-ints.ll"
         stage4_many_ints_source.write_text(_bootstrap_many_local_ints_source(), encoding="utf-8")
@@ -1870,6 +1996,39 @@ def cmd_bootstrap_check(args) -> int:
         stage3_call_source.write_text("const meaning = (): I32 => { return 42; };\nconst main = (): I32 => { const value = meaning(); return value; };\n", encoding="utf-8")
         compile_stage2_sample("call", stage3_call_source, stage3_call_ir, ["define i32 @meaning()", "call i32 @meaning()"])
         _link_and_run_bootstrap_ir(stage3_call_ir, work_dir / "stage3-call", 42, work_dir)
+        stage3_local_call_typed_let_source = work_dir / "stage3-local-call-typed-let.ez"
+        stage3_local_call_typed_let_ir = work_dir / "stage3-local-call-typed-let.ll"
+        stage3_local_call_typed_let_source.write_text(_bootstrap_local_call_typed_let_source(), encoding="utf-8")
+        compile_stage2_sample("local-call-typed-let", stage3_local_call_typed_let_source, stage3_local_call_typed_let_ir, ["define i32 @second()", "call i32 @second()"])
+        _link_and_run_bootstrap_ir(stage3_local_call_typed_let_ir, work_dir / "stage3-local-call-typed-let", 42, work_dir)
+        stage3_local_call_typed_let_copy_source = work_dir / "stage3-local-call-typed-let-copy.ez"
+        stage3_local_call_typed_let_copy_ir = work_dir / "stage3-local-call-typed-let-copy.ll"
+        stage3_local_call_typed_let_copy_source.write_text(_bootstrap_local_call_typed_let_copy_source(), encoding="utf-8")
+        compile_stage2_sample("local-call-typed-let-copy", stage3_local_call_typed_let_copy_source, stage3_local_call_typed_let_copy_ir, ["define i32 @second()", "call i32 @second()"])
+        _link_and_run_bootstrap_ir(stage3_local_call_typed_let_copy_ir, work_dir / "stage3-local-call-typed-let-copy", 42, work_dir)
+        stage3_local_call_typed_let_copy_binary_source = work_dir / "stage3-local-call-typed-let-copy-binary.ez"
+        stage3_local_call_typed_let_copy_binary_ir = work_dir / "stage3-local-call-typed-let-copy-binary.ll"
+        stage3_local_call_typed_let_copy_binary_source.write_text(_bootstrap_local_call_typed_let_copy_binary_source(), encoding="utf-8")
+        compile_stage2_sample("local-call-typed-let-copy-binary", stage3_local_call_typed_let_copy_binary_source, stage3_local_call_typed_let_copy_binary_ir, ["call i32 @second()", "add i32 %call, 2"])
+        _link_and_run_bootstrap_ir(stage3_local_call_typed_let_copy_binary_ir, work_dir / "stage3-local-call-typed-let-copy-binary", 42, work_dir)
+        stage3_local_call_typed_let_copy_ternary_source = work_dir / "stage3-local-call-typed-let-copy-ternary.ez"
+        stage3_local_call_typed_let_copy_ternary_ir = work_dir / "stage3-local-call-typed-let-copy-ternary.ll"
+        stage3_local_call_typed_let_copy_ternary_source.write_text(_bootstrap_local_call_typed_let_copy_ternary_source(), encoding="utf-8")
+        compile_stage2_sample("local-call-typed-let-copy-ternary", stage3_local_call_typed_let_copy_ternary_source, stage3_local_call_typed_let_copy_ternary_ir, ["call i32 @second()", "icmp sge i32 %call, 40", "select i1 %cond, i32 7, i32 3"])
+        _link_and_run_bootstrap_ir(stage3_local_call_typed_let_copy_ternary_ir, work_dir / "stage3-local-call-typed-let-copy-ternary", 7, work_dir)
+        stage3_local_call_typed_let_copy_ternary_variants = [
+            ("eq", "==", 40, 11, "icmp eq i32 %call, 40"),
+            ("ne", "!=", 41, 12, "icmp ne i32 %call, 41"),
+            ("lt", "<", 41, 13, "icmp slt i32 %call, 41"),
+            ("le", "<=", 40, 14, "icmp sle i32 %call, 40"),
+            ("gt", ">", 39, 15, "icmp sgt i32 %call, 39"),
+        ]
+        for ternary_name, ternary_operator, ternary_right, ternary_then, ternary_needle in stage3_local_call_typed_let_copy_ternary_variants:
+            ternary_source = work_dir / f"stage3-local-call-typed-let-copy-ternary-{ternary_name}.ez"
+            ternary_ir = work_dir / f"stage3-local-call-typed-let-copy-ternary-{ternary_name}.ll"
+            ternary_source.write_text(_bootstrap_local_call_typed_let_copy_ternary_variant_source(ternary_operator, ternary_right, ternary_then), encoding="utf-8")
+            compile_stage2_sample(f"local-call-typed-let-copy-ternary-{ternary_name}", ternary_source, ternary_ir, ["call i32 @second()", ternary_needle, f"select i1 %cond, i32 {ternary_then}, i32 3"])
+            _link_and_run_bootstrap_ir(ternary_ir, work_dir / f"stage3-local-call-typed-let-copy-ternary-{ternary_name}", ternary_then, work_dir)
         stage3_call_logical_source = work_dir / "stage3-call-logical.ez"
         stage3_call_logical_ir = work_dir / "stage3-call-logical.ll"
         stage3_call_logical_source.write_text("const isAlpha = (): I32 => { return 1; };\nconst isDigit = (): I32 => { return 0; };\nconst main = (): I32 => { return isAlpha() || isDigit(); };\n", encoding="utf-8")
@@ -1969,6 +2128,11 @@ def cmd_bootstrap_check(args) -> int:
         stage3_many_calls_source.write_text(_bootstrap_many_local_calls_source(), encoding="utf-8")
         compile_stage2_sample("local-many-calls", stage3_many_calls_source, stage3_many_calls_ir, ["define i32 @finalCall()", "call i32 @finalCall()"])
         _link_and_run_bootstrap_ir(stage3_many_calls_ir, work_dir / "stage3-local-many-calls", 42, work_dir)
+        stage3_many_let_calls_source = work_dir / "stage3-local-many-let-calls.ez"
+        stage3_many_let_calls_ir = work_dir / "stage3-local-many-let-calls.ll"
+        stage3_many_let_calls_source.write_text(_bootstrap_many_local_calls_source(local_keyword="let"), encoding="utf-8")
+        compile_stage2_sample("local-many-let-calls", stage3_many_let_calls_source, stage3_many_let_calls_ir, ["define i32 @finalCall()", "call i32 @finalCall()"])
+        _link_and_run_bootstrap_ir(stage3_many_let_calls_ir, work_dir / "stage3-local-many-let-calls", 42, work_dir)
         stage3_many_ints_source = work_dir / "stage3-local-many-ints.ez"
         stage3_many_ints_ir = work_dir / "stage3-local-many-ints.ll"
         stage3_many_ints_source.write_text(_bootstrap_many_local_ints_source(), encoding="utf-8")

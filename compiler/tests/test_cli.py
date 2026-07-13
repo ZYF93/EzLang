@@ -252,6 +252,22 @@ def test_bootstrap_index_smoke_checks_pipeline_build_summary_artifact():
     assert "errors=0" in index_text
 
 
+def test_bootstrap_index_smoke_uses_compiler_ez_subdir_for_pipeline_artifacts():
+    index_text = (ROOT / "compiler-ez" / "index.ez").read_text(encoding="utf-8")
+
+    assert 'const smokeRoot: Str = "compiler-ez/.bootstrap-smoke";' in index_text
+    assert 'const outPath: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-smoke.ll";' in index_text
+    assert 'const hookArtifactDir: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-hook-artifacts";' in index_text
+    assert 'const transformArtifactDir: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-transform-artifacts";' in index_text
+    assert 'const transformFailArtifactDir: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-transform-fail-artifacts";' in index_text
+    assert 'const fileFailArtifactDir: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-file-fail-artifacts";' in index_text
+    assert 'const addOutPath: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-add-smoke.ll";' in index_text
+    assert 'const subOutPath: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-sub-smoke.ll";' in index_text
+    assert 'const mulOutPath: Str = "compiler-ez/.bootstrap-smoke/compiler-ez-mul-smoke.ll";' in index_text
+    assert 'const removedSmokeRoot = removeDir(path = smokeRoot, recursive = true);' in index_text
+    assert '(!removedSmokeRoot) ? { return 451; };' in index_text
+
+
 def test_bootstrap_check_full_includes_two_str_emit_result_cross_generation_samples():
     cli_text = (ROOT / "cli" / "ez.py").read_text(encoding="utf-8")
 
@@ -303,6 +319,51 @@ def test_bootstrap_ez_pipeline_compile_source_returns_output_path(tmp_path):
     finally:
         program.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
+
+
+def test_bootstrap_ez_pipeline_default_artifacts_follow_output_dir(tmp_path):
+    program = ROOT / ".tmp-pipeline-default-artifact-dir.ez"
+    output = tmp_path / "nested" / "pipeline-default-artifact-dir.ll"
+    artifact_dir = output.parent / ".ez-artifacts"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    source = (
+        "from \"compiler-ez/frontend/pipeline.ez\" import { pipelineCompileSourceToIrFile };\n"
+        "from \"std/fs\" import { readFile };\n"
+        "from \"std/str\" import { strContains, strFromBytes };\n"
+        "const main = (): I32 => {\n"
+        f"    const compiled = pipelineCompileSourceToIrFile(sourceText = \"const main = (): I32 => {{ return 42; }};\", outPath = \"{output.as_posix()}\");\n"
+        "    (!compiled.ok) ? { return 1; };\n"
+        f"    const manifest = strFromBytes(data = readFile(path = \"{(artifact_dir / 'manifest.tsv').as_posix()}\"));\n"
+        "    (!manifest.ok) ? { return 2; };\n"
+        "    return strContains(s = manifest.value, needle = \"after_build\") ? 0 : 3;\n"
+        "};\n"
+    )
+    program.write_text(source, encoding="utf-8")
+
+    try:
+        assert ez.main(["run", str(program)]) == 0
+        assert artifact_dir.exists()
+        assert (artifact_dir / "before_build.txt").read_text(encoding="utf-8") == "source-bytes=39"
+        assert (artifact_dir / "after_build.ll").read_text(encoding="utf-8").find("ret i32 42") != -1
+        manifest = (artifact_dir / "manifest.tsv").read_text(encoding="utf-8")
+        assert "before_build\tbefore_build.txt\t" in manifest
+        assert "after_build\tafter_build.ll\t" in manifest
+    finally:
+        program.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+        for path in [
+            artifact_dir / "before_build.txt",
+            artifact_dir / "transform_source.ez",
+            artifact_dir / "after_analyze.txt",
+            artifact_dir / "after_build.ll",
+            artifact_dir / "build_summary.txt",
+            artifact_dir / "manifest.tsv",
+        ]:
+            path.unlink(missing_ok=True)
+        if artifact_dir.exists():
+            artifact_dir.rmdir()
+        if output.parent.exists():
+            output.parent.rmdir()
 
 
 def test_bootstrap_ez_pipeline_hook_emitter_writes_artifacts_from_each_context(tmp_path):
@@ -3243,6 +3304,166 @@ def test_bootstrap_template_compilers_scan_dynamic_local_let_calls(tmp_path):
         ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
 
 
+def test_bootstrap_template_compilers_emit_typed_local_let_call(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = ez._bootstrap_local_call_typed_let_source()
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "define i32 @second()" in ir_text
+        assert "call i32 @second()" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_typed_local_let_call_copy(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = (
+        "const first = (): I32 => { return 1; };\n"
+        "const second = (): I32 => { return 42; };\n"
+        "const main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias; };\n"
+    )
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "define i32 @second()" in ir_text
+        assert "call i32 @second()" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_typed_local_let_call_copy_binary(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = (
+        "const first = (): I32 => { return 1; };\n"
+        "const second = (): I32 => { return 40; };\n"
+        "const main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias + 2; };\n"
+    )
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "call i32 @second()" in ir_text
+        assert "add i32 %call, 2" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 42, tmp_path)
+
+
+def test_bootstrap_template_compilers_emit_typed_local_let_call_copy_ternary(tmp_path):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = (
+        "const first = (): I32 => { return 1; };\n"
+        "const second = (): I32 => { return 40; };\n"
+        "const main = (): I32 => { const ignored = first(); let value: I32 = second(); const alias = value; return alias >= 40 ? 7 : 3; };\n"
+    )
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}.o"
+        compiler_exe = tmp_path / compiler_name
+        source_file = tmp_path / f"{compiler_name}.ez"
+        output_ir = tmp_path / f"{compiler_name}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "call i32 @second()" in ir_text
+        assert "icmp sge i32 %call, 40" in ir_text
+        assert "select i1 %cond, i32 7, i32 3" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-out", 7, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "operator", "compare_needle", "exit_code"),
+    [
+        ("eq", "==", "icmp eq i32 %call, 40", 11),
+        ("ne", "!=", "icmp ne i32 %call, 41", 12),
+        ("lt", "<", "icmp slt i32 %call, 41", 13),
+        ("le", "<=", "icmp sle i32 %call, 40", 14),
+        ("gt", ">", "icmp sgt i32 %call, 39", 15),
+    ],
+)
+def test_bootstrap_template_compilers_emit_typed_local_let_call_copy_ternary_variants(
+    tmp_path, suffix: str, operator: str, compare_needle: str, exit_code: int
+):
+    template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
+    template_ir = read_template_source(template_path)
+    stage3_ir = decode_stage3_compiler_ir(template_ir)
+    source_text = (
+        "const first = (): I32 => { return 1; };\n"
+        "const second = (): I32 => { return 40; };\n"
+        f"const main = (): I32 => {{ const ignored = first(); let value: I32 = second(); const alias = value; return alias {operator} {40 if suffix in {'eq', 'le'} else 41 if suffix in {'ne', 'lt'} else 39} ? {exit_code} : 3; }};\n"
+    )
+
+    for compiler_name, compiler_ir in [("stage2-template", template_ir), ("stage3-embedded", stage3_ir)]:
+        compiler_ir_file = tmp_path / f"{compiler_name}-{suffix}.ll"
+        compiler_obj_file = tmp_path / f"{compiler_name}-{suffix}.o"
+        compiler_exe = tmp_path / f"{compiler_name}-{suffix}"
+        source_file = tmp_path / f"{compiler_name}-{suffix}.ez"
+        output_ir = tmp_path / f"{compiler_name}-{suffix}-out.ll"
+        compiler_ir_file.write_text(compiler_ir, encoding="utf-8")
+        compiler_obj_file.write_bytes(ez._emit_object_from_ir(compiler_ir, 0, ez._target_triple(ez._native_arch(), ez._native_os())))
+        ez._link_executable(compiler_obj_file, compiler_exe, [], tmp_path, ez._native_os())
+        source_file.write_text(source_text, encoding="utf-8")
+
+        compiled = subprocess.run([str(compiler_exe), str(source_file), str(output_ir)], text=True, capture_output=True)
+
+        assert compiled.returncode == 0, compiled.stderr
+        ir_text = output_ir.read_text(encoding="utf-8")
+        assert "call i32 @second()" in ir_text
+        assert compare_needle in ir_text
+        assert f"select i1 %cond, i32 {exit_code}, i32 3" in ir_text
+        ez._link_and_run_bootstrap_ir(output_ir, tmp_path / f"{compiler_name}-{suffix}-out", exit_code, tmp_path)
+
+
 def test_bootstrap_template_compilers_scan_dynamic_local_integer_returns(tmp_path):
     template_path = ROOT / "compiler-ez" / "templates" / "main_cli_args.ll"
     template_ir = read_template_source(template_path)
@@ -4198,6 +4419,15 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     assert "bootstrap sample: string-newline ok" in out
     assert "bootstrap sample: call ok" in out
     assert "bootstrap sample: local-calls ok" in out
+    assert "bootstrap sample: local-call-typed-let ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-binary ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary-eq ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary-ne ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary-lt ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary-le ok" in out
+    assert "bootstrap sample: local-call-typed-let-copy-ternary-gt ok" in out
     assert "bootstrap sample: local-call-copy ok" in out
     assert "bootstrap sample: local-call-assign-copy ok" in out
     assert "bootstrap sample: local-call-copy-binary ok" in out
@@ -4212,6 +4442,7 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     assert "bootstrap sample: local-call-ternary ok" in out
     assert "bootstrap sample: local-many-ints ok" in out
     assert "bootstrap sample: local-many-calls ok" in out
+    assert "bootstrap sample: local-many-let-calls ok" in out
     assert "bootstrap fixture: index-core ok" in out
     assert "bootstrap fixture: diagnostics ok" in out
     assert "bootstrap fixture: compiler-index ok" in out
@@ -4341,6 +4572,15 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     assert "ret i32 0" in (tmp_path / "stage1-local-bool-alias-assignment-false.ll").read_text(encoding="utf-8")
     assert "call i32 @answer()" in (tmp_path / "stage1-call.ll").read_text(encoding="utf-8")
     assert "call i32 @second()" in (tmp_path / "stage1-local-calls.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in (tmp_path / "stage1-local-call-typed-let.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in (tmp_path / "stage1-local-call-typed-let-copy.ll").read_text(encoding="utf-8")
+    assert "add i32 %call, 2" in (tmp_path / "stage1-local-call-typed-let-copy-binary.ll").read_text(encoding="utf-8")
+    assert "icmp sge i32 %call, 40" in (tmp_path / "stage1-local-call-typed-let-copy-ternary.ll").read_text(encoding="utf-8")
+    assert "icmp eq i32 %call, 40" in (tmp_path / "stage1-local-call-typed-let-copy-ternary-eq.ll").read_text(encoding="utf-8")
+    assert "icmp ne i32 %call, 41" in (tmp_path / "stage1-local-call-typed-let-copy-ternary-ne.ll").read_text(encoding="utf-8")
+    assert "icmp slt i32 %call, 41" in (tmp_path / "stage1-local-call-typed-let-copy-ternary-lt.ll").read_text(encoding="utf-8")
+    assert "icmp sle i32 %call, 40" in (tmp_path / "stage1-local-call-typed-let-copy-ternary-le.ll").read_text(encoding="utf-8")
+    assert "icmp sgt i32 %call, 39" in (tmp_path / "stage1-local-call-typed-let-copy-ternary-gt.ll").read_text(encoding="utf-8")
     assert "call i32 @second()" in (tmp_path / "stage1-local-call-copy.ll").read_text(encoding="utf-8")
     assert "call i32 @second()" in (tmp_path / "stage1-local-call-assign-copy.ll").read_text(encoding="utf-8")
     assert "add i32 %call, 2" in (tmp_path / "stage1-local-call-copy-binary.ll").read_text(encoding="utf-8")
@@ -4357,6 +4597,9 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     stage1_local_many_calls_ir = (tmp_path / "stage1-local-many-calls.ll").read_text(encoding="utf-8")
     assert "define i32 @finalCall()" in stage1_local_many_calls_ir
     assert "call i32 @finalCall()" in stage1_local_many_calls_ir
+    stage1_local_many_let_calls_ir = (tmp_path / "stage1-local-many-let-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage1_local_many_let_calls_ir
+    assert "call i32 @finalCall()" in stage1_local_many_let_calls_ir
     stage1_string_ternary_ir = (tmp_path / "stage1-string-ternary.ll").read_text(encoding="utf-8")
     assert "@.str.left = private unnamed_addr constant [5 x i8]" in stage1_string_ternary_ir
     assert "select i1 %cond, i32 0, i32 1" in stage1_string_ternary_ir
@@ -5000,6 +5243,30 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     assert "icmp eq i32 %call, 42" in stage4_call_ternary_eq_ir
     assert "select i1 %cond, i32 11, i32 3" in stage4_call_ternary_eq_ir
     assert (tmp_path / "stage4-call-ternary-eq.repeat.ll").read_text(encoding="utf-8") == stage4_call_ternary_eq_ir
+    stage4_local_call_typed_let_ir = (tmp_path / "stage4-local-call-typed-let.ll").read_text(encoding="utf-8")
+    assert "define i32 @second()" in stage4_local_call_typed_let_ir
+    assert "call i32 @second()" in stage4_local_call_typed_let_ir
+    stage4_local_call_typed_let_copy_ir = (tmp_path / "stage4-local-call-typed-let-copy.ll").read_text(encoding="utf-8")
+    assert "define i32 @second()" in stage4_local_call_typed_let_copy_ir
+    assert "call i32 @second()" in stage4_local_call_typed_let_copy_ir
+    stage4_local_call_typed_let_copy_binary_ir = (tmp_path / "stage4-local-call-typed-let-copy-binary.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in stage4_local_call_typed_let_copy_binary_ir
+    assert "add i32 %call, 2" in stage4_local_call_typed_let_copy_binary_ir
+    stage4_local_call_typed_let_copy_ternary_ir = (tmp_path / "stage4-local-call-typed-let-copy-ternary.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in stage4_local_call_typed_let_copy_ternary_ir
+    assert "icmp sge i32 %call, 40" in stage4_local_call_typed_let_copy_ternary_ir
+    assert "select i1 %cond, i32 7, i32 3" in stage4_local_call_typed_let_copy_ternary_ir
+    for suffix, compare_needle, then_value in [
+        ("eq", "icmp eq i32 %call, 40", 11),
+        ("ne", "icmp ne i32 %call, 41", 12),
+        ("lt", "icmp slt i32 %call, 41", 13),
+        ("le", "icmp sle i32 %call, 40", 14),
+        ("gt", "icmp sgt i32 %call, 39", 15),
+    ]:
+        stage4_local_call_typed_let_copy_ternary_variant_ir = (tmp_path / f"stage4-local-call-typed-let-copy-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert "call i32 @second()" in stage4_local_call_typed_let_copy_ternary_variant_ir
+        assert compare_needle in stage4_local_call_typed_let_copy_ternary_variant_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 3" in stage4_local_call_typed_let_copy_ternary_variant_ir
     for suffix, compare_needle, then_value in [
         ("ne", "icmp ne i32 %call, 42", 12),
         ("lt", "icmp slt i32 %call, 40", 13),
@@ -5014,6 +5281,9 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     stage4_local_many_calls_ir = (tmp_path / "stage4-local-many-calls.ll").read_text(encoding="utf-8")
     assert "define i32 @finalCall()" in stage4_local_many_calls_ir
     assert "call i32 @finalCall()" in stage4_local_many_calls_ir
+    stage4_local_many_let_calls_ir = (tmp_path / "stage4-local-many-let-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage4_local_many_let_calls_ir
+    assert "call i32 @finalCall()" in stage4_local_many_let_calls_ir
     stage4_local_many_ints_ir = (tmp_path / "stage4-local-many-ints.ll").read_text(encoding="utf-8")
     assert "ret i32 40" in stage4_local_many_ints_ir
     assert (tmp_path / "stage3-return-seven.repeat.ll").read_text(encoding="utf-8") == stage3_seven_ir
@@ -5243,10 +5513,43 @@ def test_bootstrap_check_builds_stage1_and_compiles_smoke(tmp_path, capsys):
     assert "or i1 %leftCond, %rightCond" in stage3_call_logical_ir
     assert "zext i1 %cond to i32" in stage3_call_logical_ir
     assert (tmp_path / "stage3-call-logical.repeat.ll").read_text(encoding="utf-8") == stage3_call_logical_ir
+    stage3_local_call_typed_let_ir = (tmp_path / "stage3-local-call-typed-let.ll").read_text(encoding="utf-8")
+    assert "define i32 @second()" in stage3_local_call_typed_let_ir
+    assert "call i32 @second()" in stage3_local_call_typed_let_ir
+    assert (tmp_path / "stage3-local-call-typed-let.repeat.ll").read_text(encoding="utf-8") == stage3_local_call_typed_let_ir
+    stage3_local_call_typed_let_copy_ir = (tmp_path / "stage3-local-call-typed-let-copy.ll").read_text(encoding="utf-8")
+    assert "define i32 @second()" in stage3_local_call_typed_let_copy_ir
+    assert "call i32 @second()" in stage3_local_call_typed_let_copy_ir
+    assert (tmp_path / "stage3-local-call-typed-let-copy.repeat.ll").read_text(encoding="utf-8") == stage3_local_call_typed_let_copy_ir
+    stage3_local_call_typed_let_copy_binary_ir = (tmp_path / "stage3-local-call-typed-let-copy-binary.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in stage3_local_call_typed_let_copy_binary_ir
+    assert "add i32 %call, 2" in stage3_local_call_typed_let_copy_binary_ir
+    assert (tmp_path / "stage3-local-call-typed-let-copy-binary.repeat.ll").read_text(encoding="utf-8") == stage3_local_call_typed_let_copy_binary_ir
+    stage3_local_call_typed_let_copy_ternary_ir = (tmp_path / "stage3-local-call-typed-let-copy-ternary.ll").read_text(encoding="utf-8")
+    assert "call i32 @second()" in stage3_local_call_typed_let_copy_ternary_ir
+    assert "icmp sge i32 %call, 40" in stage3_local_call_typed_let_copy_ternary_ir
+    assert "select i1 %cond, i32 7, i32 3" in stage3_local_call_typed_let_copy_ternary_ir
+    assert (tmp_path / "stage3-local-call-typed-let-copy-ternary.repeat.ll").read_text(encoding="utf-8") == stage3_local_call_typed_let_copy_ternary_ir
+    for suffix, compare_needle, then_value in [
+        ("eq", "icmp eq i32 %call, 40", 11),
+        ("ne", "icmp ne i32 %call, 41", 12),
+        ("lt", "icmp slt i32 %call, 41", 13),
+        ("le", "icmp sle i32 %call, 40", 14),
+        ("gt", "icmp sgt i32 %call, 39", 15),
+    ]:
+        stage3_local_call_typed_let_copy_ternary_variant_ir = (tmp_path / f"stage3-local-call-typed-let-copy-ternary-{suffix}.ll").read_text(encoding="utf-8")
+        assert "call i32 @second()" in stage3_local_call_typed_let_copy_ternary_variant_ir
+        assert compare_needle in stage3_local_call_typed_let_copy_ternary_variant_ir
+        assert f"select i1 %cond, i32 {then_value}, i32 3" in stage3_local_call_typed_let_copy_ternary_variant_ir
+        assert (tmp_path / f"stage3-local-call-typed-let-copy-ternary-{suffix}.repeat.ll").read_text(encoding="utf-8") == stage3_local_call_typed_let_copy_ternary_variant_ir
     stage3_local_many_calls_ir = (tmp_path / "stage3-local-many-calls.ll").read_text(encoding="utf-8")
     assert "define i32 @finalCall()" in stage3_local_many_calls_ir
     assert "call i32 @finalCall()" in stage3_local_many_calls_ir
     assert (tmp_path / "stage3-local-many-calls.repeat.ll").read_text(encoding="utf-8") == stage3_local_many_calls_ir
+    stage3_local_many_let_calls_ir = (tmp_path / "stage3-local-many-let-calls.ll").read_text(encoding="utf-8")
+    assert "define i32 @finalCall()" in stage3_local_many_let_calls_ir
+    assert "call i32 @finalCall()" in stage3_local_many_let_calls_ir
+    assert (tmp_path / "stage3-local-many-let-calls.repeat.ll").read_text(encoding="utf-8") == stage3_local_many_let_calls_ir
     stage3_local_many_ints_ir = (tmp_path / "stage3-local-many-ints.ll").read_text(encoding="utf-8")
     assert "ret i32 40" in stage3_local_many_ints_ir
     assert (tmp_path / "stage3-local-many-ints.repeat.ll").read_text(encoding="utf-8") == stage3_local_many_ints_ir

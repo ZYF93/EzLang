@@ -5,6 +5,7 @@ from "./emitter.ez" import { EmitResult, emitProgramToFile, makeEmitResult };
 from "std/crypto" import { cryptoSha256Hex };
 from "std/fmt" import { format, toString };
 from "std/fs" import { appendFile, exists, mkdir, readFile, writeFile };
+from "std/path" import { pathDir };
 from "std/str" import { strByteLen, strFromBytes, strToBytes };
 
 export struct BuildEmitter {
@@ -35,6 +36,10 @@ export struct CompileHooks {
 
 export const makeBuildEmitter = (artifactDir: Str): BuildEmitter => {
     return BuildEmitter(artifactDir = artifactDir);
+};
+
+export const defaultArtifactDirForOutPath = (outPath: Str): Str => {
+    return format(template = "{}/.ez-artifacts", args = [pathDir(path = outPath)]);
 };
 
 export const makeBuildArtifact = (kind: Str, name: Str, path: Str, ok: Bool): BuildArtifact => {
@@ -131,7 +136,7 @@ export const pipelineCompileSourceToIrFileWithHooks = (sourceText: Str, outPath:
 };
 
 export const pipelineCompileSourceToIrFile = (sourceText: Str, outPath: Str): EmitResult => {
-    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = ".ez-artifacts"));
+    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = defaultArtifactDirForOutPath(outPath = outPath)));
     return pipelineCompileSourceToIrFileWithHooks(sourceText = sourceText, outPath = outPath, hooks = hooks);
 };
 
@@ -159,6 +164,6 @@ export const pipelineCompileFileToIrFileWithHooks = (inputPath: Str, outPath: St
 };
 
 export const pipelineCompileFileToIrFile = (inputPath: Str, outPath: Str): EmitResult => {
-    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = ".ez-artifacts"));
+    const hooks = makeCompileHooks(emitter = makeBuildEmitter(artifactDir = defaultArtifactDirForOutPath(outPath = outPath)));
     return pipelineCompileFileToIrFileWithHooks(inputPath = inputPath, outPath = outPath, hooks = hooks);
 };
